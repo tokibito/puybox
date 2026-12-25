@@ -1,0 +1,209 @@
+unit Puybox.Support;
+
+// Archives with any names in them, a temporary directory and a registry on this computer.
+
+interface
+
+uses
+  Puy.Net.HttpServer,
+  Puy.Tasks,
+  System.Generics.Collections,
+  System.SysUtils;
+
+type
+  // Writes the ustar format, without the checks a real tar has
+  TTarBuilder = class(TRefObject)
+  private
+    FBytes: TBytes;
+  public
+    function Add(Kind: Char; const Name: string; const Data: string = ''): TTarBuilder;
+    function Bytes: TBytes;
+    procedure Save(const FileName: string);
+  end;
+
+  TWorkDir = class(TRefObject)
+  public
+    Path: string;
+    constructor Create;
+    destructor Destroy; override;
+  end;
+
+  // Answers with what is in Contents by path; other paths are 404. Paths in Moved are redirected
+  TFakeServer = class(TRefObject)
+  private
+    FServer: THttpServer;
+    FRunning: ITask;
+    function Handle(const Request: THttpServerRequest): THttpServerResponse;
+  public
+    Token: string;
+    TokenUrl: string;
+    MovedTo: string;
+    // `PATH AUTHORIZATION`
+    Requests: TArray<string>;
+    Names: TArray<string>;
+    Contents: TArray<TBytes>;
+    constructor Create;
+    procedure Put(const Name: string; const Content: TBytes);
+    procedure Stop;
+    function Url: string;
+  end;
+
+function RunTool(const Script: string; const Args: array of string): string;
+function GZip(const Bytes: TBytes): TBytes;
+
+implementation
+
+uses
+  Puy.Net.Sockets,
+  Puy.Process,
+  System.Classes,
+  System.IOUtils,
+  System.ZLib;
+
+function RunTool(const Script: string; const Args: array of string): string;
+begin
+  Result := TCommand.Create('/bin/sh').Args(['-euc', Script, 'sh']).Args(Args).Output.StdoutText;
+end;
+
+function GZip(const Bytes: TBytes): TBytes;
+begin
+  var Target := TMemoryStream.Create;
+  var Stream := TZCompressionStream.Create(Target, TZCompressionLevel.zcDefault, 31);
+  Stream.WriteBuffer(Bytes, Length(Bytes));
+  Stream.Close;
+  Result := Target.ToBytes;
+end;
+
+{ TTarBuilder }
+
+function TTarBuilder.Add(Kind: Char; const Name, Data: string): TTarBuilder;
+begin
+  var Header: TBytes;
+  SetLength(Header, 512);
+  var Put: TProc<Integer, string> := procedure(At: Integer; Text: string)
+  begin
+    var Value := TEncoding.UTF8.GetBytes(Text);
+    for var I := 0 to High(Value) do
+      Header[At + I] := Value[I];
+  end;
+  var Content: TBytes := nil;
+  if Kind = '0' then
+    Content := TEncoding.UTF8.GetBytes(Data)
+  else
+    Put(157, Data);
+  var Size := '';
+  var Rest := Length(Content);
+  for var I := 1 to 11 do
+  begin
+    Size := IntToStr(Rest mod 8) + Size;
+    Rest := Rest div 8;
+  end;
+  Put(0, Name);
+  if Kind = '5' then
+    Put(100, '0000755')
+  else
+    Put(100, '0000644');
+  Put(108, '0000000');
+  Put(116, '0000000');
+  Put(124, Size);
+  Put(136, '00000000000');
+  Put(148, '        ');
+  Put(156, Kind);
+  Put(257, 'ustar');
+  Put(263, '00');
+  var Sum := 0;
+  for var B in Header do
+    Inc(Sum, B);
+  var Digits := '';
+  for var I := 1 to 6 do
+  begin
+    Digits := IntToStr(Sum mod 8) + Digits;
+    Sum := Sum div 8;
+  end;
+  Put(148, Digits + #0' ');
+  var Padding: TBytes;
+  SetLength(Padding, (512 - Length(Content) mod 512) mod 512);
+  FBytes := FBytes + Header + Content + Padding;
+  Result := Self;
+end;
+
+function TTarBuilder.Bytes: TBytes;
+begin
+  var Finish: TBytes;
+  SetLength(Finish, 1024);
+  Result := FBytes + Finish;
+end;
+
+procedure TTarBuilder.Save(const FileName: string);
+begin
+  TFile.WriteAllBytes(FileName, Bytes);
+end;
+
+{ TWorkDir }
+
+constructor TWorkDir.Create;
+begin
+  inherited Create;
+  Path := RunTool('mktemp -d /tmp/puybox-test.XXXXXX', []).Trim;
+end;
+
+destructor TWorkDir.Destroy;
+begin
+  RunTool('rm -rf --one-file-system -- "$1"', [Path]);
+  inherited Destroy;
+end;
+
+{ TFakeServer }
+
+constructor TFakeServer.Create;
+begin
+  inherited Create;
+  FServer := THttpServer.Create(Handle);
+  FServer.Listen(TIPEndPoint.Create(TIPAddress.Loopback, 0));
+  var Server := FServer;
+  FRunning := TTask.Future(
+    procedure
+    begin
+      Server.Run;
+    end
+  );
+end;
+
+procedure TFakeServer.Put(const Name: string; const Content: TBytes);
+begin
+  Names := Names + [Name];
+  Contents := Contents + [Content];
+end;
+
+procedure TFakeServer.Stop;
+begin
+  FServer.Shutdown;
+  FRunning.Wait;
+end;
+
+function TFakeServer.Url: string;
+begin
+  Result := 'http://' + FServer.LocalEndPoints[0].ToString;
+end;
+
+function TFakeServer.Handle(const Request: THttpServerRequest): THttpServerResponse;
+begin
+  Requests := Requests + [Request.Path + ' ' + Request.Headers.Value('Authorization')];
+  if Request.Path = '/token' then
+    Exit(THttpServerResponse.Text('{"token": "' + Token + '"}'));
+  if (Token <> '') and (Request.Headers.Value('Authorization') <> 'Bearer ' + Token) then
+    Exit(
+      THttpServerResponse.Text('no', 401).WithHeader(
+        'WWW-Authenticate',
+        'Bearer realm="' + TokenUrl + '/token",service="s",scope="repository:a/b:pull"'
+      )
+    );
+  if (MovedTo <> '') and Request.Path.Contains('/blobs/') then
+    Exit(THttpServerResponse.Text('', 307).WithHeader('Location', MovedTo + Request.Path));
+  for var I := 0 to High(Names) do
+    if Names[I] = Request.Path then
+      Exit(THttpServerResponse.Bytes(Contents[I], 'application/octet-stream', 200));
+  Result := THttpServerResponse.Text('nothing here', 404);
+end;
+
+end.
