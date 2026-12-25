@@ -10,10 +10,12 @@ implementation
 
 uses
   Puy.Net.HttpClient,
+  Puy.Net.Sockets,
   Puy.Process,
   Puy.Signals,
   Puy.Testing,
   Puybox.Base,
+  Puybox.Host,
   Puybox.Registry,
   Puybox.Runtime,
   Puybox.Support,
@@ -34,7 +36,8 @@ end;
 function Snapshot: string;
 begin
   Result := RunTool(
-    'findmnt --raw --noheadings; ip -o link | sed "s/ qdisc.*//"; ip route; nft list ruleset; ' +
+    'mkdir -p /var/lib/puybox/blobs /var/lib/puybox/images /var/lib/puybox/refs; ' +
+        'findmnt --raw --noheadings; ip -o link | sed "s/ qdisc.*//"; ip route; nft --stateless list ruleset; ' +
         'find /sys/fs/cgroup -type d -name "puybox*"; cat /proc/sys/net/ipv4/ip_forward; ' +
         'ls -d /run/puybox* 2>&1 || true; ls /var/lib/puybox; ps -e -o args= | grep "^unshar[e]" || true',
     []
@@ -95,6 +98,12 @@ begin
     'p=$(head -n 1 "/sys/fs/cgroup/puybox/$1/$2/cgroup.procs"); nsenter -t "$p" -a sh -c "$3"',
     [ProjectKey(Work.Path), Service, Script]
   );
+end;
+
+procedure Down(const Work: TWorkDir);
+begin
+  var Done := Puybox(['down', '--volumes'], Work.Path).Output(False);
+  Assert(Done.Status.Success, Done.StderrText);
 end;
 
 [Test]
@@ -223,7 +232,7 @@ begin
       var Log := LogOf(Work);
       Assert(Log.Contains('web | ') and Log.Contains('cache | '), Log);
     end;
-    Puybox(['down', '--volumes'], Work.Path).Output;
+    Down(Work);
     Child.Wait;
     CheckSame(Before);
   end;
@@ -234,12 +243,29 @@ procedure DownAfterAKilledUp;
 begin
   var Before := Snapshot;
   var Work := MakeProject(TFile.ReadAllText('demo/compose.json'));
-  var Child := StartUp(Work);
-  Eventually('an answer on port 8080', WebAnswers);
-  Child.Kill;
-  Child.Wait;
-  Puybox(['down', '--volumes'], Work.Path).Output;
-  CheckSame(Before);
+  // More than once, because the kernel removes the links of the dead containers at the same time
+  for var Round := 1 to 5 do
+  begin
+    var Child := StartUp(Work);
+    Eventually('an answer on port 8080', WebAnswers);
+    Child.Kill;
+    Child.Wait;
+    Down(Work);
+    CheckSame(Before);
+  end;
+end;
+
+[Test]
+procedure ALinkMayBeGoneAlready;
+begin
+  DeleteLink('puyboxnone');
+  // Other failures still count
+  AssertRaises<EPuybox>(
+    procedure
+    begin
+      DeleteLink('lo');
+    end
+  );
 end;
 
 [Test]
@@ -254,7 +280,7 @@ begin
   Puybox(['down'], Work.Path).Output;
   var Second := Puybox(['up'], Work.Path).Output.StdoutText;
   Assert(Second.Contains('s | kept'), Second);
-  Puybox(['down', '--volumes'], Work.Path).Output;
+  Down(Work);
   CheckSame(Before);
 end;
 
@@ -281,12 +307,16 @@ end;
 procedure FailedStartLeavesNothing;
 begin
   var Before := Snapshot;
+  // A port that is in use
+  var Listener := TTcpListener.Listen(TIPEndPoint.Create(TIPAddress.Loopback, 0));
+  var Port := IntToStr(Listener.LocalEndPoint.Port);
   var Work := MakeProject(
     '{"services": {"a": {"image": "alpine", "command": "sleep 1000"}, ' +
-        '"b": {"image": "alpine", "command": "x", "ports": ["22:1"]}}}'
+        '"b": {"image": "alpine", "command": "x", "ports": ["' + Port + ':1"]}}}'
   );
   var Done := Puybox(['up'], Work.Path).Output(False);
-  Assert(not Done.Status.Success and Done.StderrText.Contains('port 22'), Done.StderrText);
+  Assert(not Done.Status.Success and Done.StderrText.Contains('port ' + Port), Done.StderrText);
+  Listener.Close;
   CheckSame(Before);
 end;
 
