@@ -45,7 +45,8 @@ puy build && puy test -j 1
 8080 番のポートを使い、前後の状態を比べるので、`-j 1` が要る。
 
 GitHub でリリースを公開すると、`.github/workflows/release.yml` がテストとビルドを行い、zip(linux-x64、linux-arm64)を
-リリースに添付する。
+リリースに添付する。リリースの実行ファイルは `--compress` で圧縮してあり、起動のたびに自分をメモリ上(memfd)に展開する。
+memfd からの実行を禁止したホスト(`vm.memfd_noexec=2`)では、`puy build` で作った圧縮なしのものを使う。
 
 | 文書 | 内容 |
 | --- | --- |
