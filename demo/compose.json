@@ -1,0 +1,16 @@
+{
+  "services": {
+    "web": {
+      "image": "nginx:alpine",
+      "ports": ["8080:80"],
+      "depends_on": ["cache"]
+    },
+    "cache": {
+      "image": "valkey/valkey:8-alpine",
+      "command": ["valkey-server", "--save", ""],
+      "volumes": ["cachedata:/data"],
+      "mem_limit": "128m"
+    }
+  },
+  "volumes": { "cachedata": {} }
+}

@@ -1,1 +1,53 @@
 # puybox
+
+Object Pascal([Puy](https://github.com/puy-lang/puy))だけで書いた、Linux 用のコンテナ実行ツール。
+Docker なしで Docker Hub のイメージを取得し、`compose.json` に書いた複数のコンテナを起動する。
+
+目的は Puy の実用性の検証。結果は [REPORT.md](REPORT.md) にまとめた。
+
+> **信用できないイメージの隔離には使えない。** コンテナの中の root はホストの root と同じで、capability も
+> seccomp も制限していない。使い捨ての仮想マシンの中で、信用できるイメージだけを動かすこと。
+
+## 使い方
+
+```
+puybox pull IMAGE
+puybox run IMAGE [COMMAND [ARGUMENT...]]
+puybox up                 # ./compose.json を起動する。Ctrl+C で全部止まる
+puybox down [--volumes]   # 片付ける。--volumes で名前付きボリュームも消す
+```
+
+`demo/compose.json` が、nginx と Valkey の 2 つを動かす例。
+
+動かすには root と次のものが要る(Ubuntu 24.04 で確認)。
+
+- cgroup v2(memory コントローラーが有効なこと)、overlayfs、nftables
+- コマンド: tar、ln、chmod、chown、mknod、mount、umount、findmnt、unshare、nsenter(2.38 以降)、
+  pivot_root、setpriv、ip、nft、sysctl、rm、sh
+
+イメージとボリュームは `/var/lib/puybox`(`PUYBOX_ROOT` で変更できる)、実行中の状態は `/run/puybox` に置く。
+`down --volumes` の後も、取得したイメージは残る。
+
+## compose.json
+
+対応する項目は `image`、`command`、`environment`、`volumes`(名前付きのみ)、`ports`、`depends_on`(起動順だけ)、
+`mem_limit`。ほかの項目があると、項目名と行番号を示して止まる。
+
+## 開発
+
+```
+curl -fsSL https://github.com/puy-lang/puy/releases/download/v0.3.0/install.sh | PUY_VERSION=0.3.0 sh
+export PATH="$HOME/.puy/bin:$PATH"
+puy build && puy test -j 1
+```
+
+テストは実際のイメージを動かし、マウントやリンクの残りを調べる。root で、使い捨ての仮想マシンの中で実行する。
+8080 番のポートを使い、前後の状態を比べるので、`-j 1` が要る。22 番が使用中であることも前提にしている。
+
+| 文書 | 内容 |
+| --- | --- |
+| [REPORT.md](REPORT.md) | 対応範囲、Puy の評価、欲しい API |
+| [FRICTION.md](FRICTION.md) | Puy の不具合、不足、書きにくさ(再現コード付き) |
+| [DECISIONS.md](DECISIONS.md) | 実装の判断 |
+| [LATER.md](LATER.md) | 見送った機能 |
+| [PROGRESS.md](PROGRESS.md) | 経過時間 |

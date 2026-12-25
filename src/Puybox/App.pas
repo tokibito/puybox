@@ -10,6 +10,7 @@ implementation
 
 uses
   Puybox.Base,
+  Puybox.Compose,
   Puybox.Layers,
   Puybox.Registry,
   System.SysUtils;
@@ -26,9 +27,20 @@ begin
     Registry.Pull(Args[1]);
     UnpackImage(DataRoot, Registry, Registry.Get(Args[1]));
   end
+  else if (Name = 'run') and (Length(Args) >= 2) and not Args[1].StartsWith('-') then
+    Result := RunOne(Args[1], Copy(Args, 2, Length(Args) - 2))
+  else if (Name = 'up') and (Length(Args) = 1) then
+    Result := Up
+  else if (Name = 'down') and (Length(Args) = 1) then
+    Down(False)
+  else if (Name = 'down') and (Length(Args) = 2) and (Args[1] = '--volumes') then
+    Down(True)
   else
   begin
     WriteLn(ErrOutput, 'usage: puybox pull IMAGE');
+    WriteLn(ErrOutput, '       puybox run IMAGE [COMMAND [ARGUMENT...]]');
+    WriteLn(ErrOutput, '       puybox up');
+    WriteLn(ErrOutput, '       puybox down [--volumes]');
     Result := 2;
   end;
 end;

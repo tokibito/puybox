@@ -69,7 +69,7 @@ uses
 const
   Tools = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
 
-  // The three stages of the start of a container. pivot_root changes the root of every process
+  // The stages of the start of a container. pivot_root changes the root of every process
   // whose root is the old one, and the commands of the host are gone after that. So the first
   // process keeps two descriptors: 9 is the root in the mount namespace of the host, which
   // pivot_root does not touch, and 8 is the root in the new mount namespace.
@@ -77,13 +77,20 @@ const
   // In the namespaces of the host: only joins the cgroup and makes the new namespaces
   Stage0 = '''
     set -eu
-    puybox_1=$1 puybox_2=$2 puybox_path=$PATH
-    shift 2
+    puybox_0=$1 puybox_1=$2 puybox_2=$3 puybox_path=$PATH
+    shift 3
     PATH=$1
     echo $$ > "$4/cgroup.procs"
     exec 9</
-    exec unshare --mount --uts --ipc --net --pid --fork --kill-child \
-      /bin/sh -c "$puybox_1" sh "$puybox_2" "$puybox_path" "$@"
+    exec unshare --mount --uts --ipc --net --pid /bin/sh -c "$puybox_0" sh \
+      "$puybox_1" sh "$puybox_2" "$puybox_path" "$@"
+    ''';
+
+  // Still outside of the new process namespace: its first child becomes process 1. `unshare --fork`
+  // would do the same, but reports the exit code 1 when process 1 is killed (DECISIONS.md D-07)
+  Parent = '''
+    setpriv --pdeathsig KILL /bin/sh -c "$@"
+    exit $?
     ''';
 
   // Process 1 of the container, still with the files of the host: makes the mounts
@@ -246,7 +253,7 @@ end;
 
 function SpawnContainer(const Launch: TLaunch; const Stdin, Stdout, Stderr: TStdio): TChildProcess;
 begin
-  var Command := TCommand.Create('/bin/sh').Args(['-c', Stage0, 'sh', Stage1, Stage2]);
+  var Command := TCommand.Create('/bin/sh').Args(['-c', Stage0, 'sh', Parent, Stage1, Stage2]);
   Command.Args([Tools, Launch.Bundle, Launch.Lower, Launch.CgroupDir, Launch.HostName]);
   Command.Args([IntToStr(Launch.UserId), IntToStr(Launch.GroupId)]);
   if Launch.ExtraGroups = nil then

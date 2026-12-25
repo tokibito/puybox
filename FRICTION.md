@@ -1,0 +1,171 @@
+# FRICTION
+
+Puy 0.3.0 で `puybox` を書いていて見つけた不具合、不足している API、書きにくい点。
+重要度順のまとめと、欲しい API の一覧は `REPORT.md` にある。
+
+- 種類: **不足** / **不具合** / **書きにくさ**
+- 影響: 高(外部コマンドや大きな迂回が必要) / 中(迂回できるが手間か損失がある) / 低
+- 再現コードは `puy run ファイル` でそのまま試せる。コンパイルエラーになるものは、その番号を書いた
+- 外部コマンドの呼び出しは、すべて `src/Puybox/Host.pas` にある
+
+`pit` の FRICTION.md に書かれているものは、番号だけを引く(「pit F-03」など)。
+
+## F-01 不足・高: 名前空間、マウント、root の切り替えを扱う API がない
+
+`unshare`、`setns`、`mount`、`umount2`、`pivot_root`、`chroot`、`sethostname`、`mknod` に当たるものがなく、
+`fork` と `exec` の間に処理を挟む口もない。コンテナの起動は、全部を外部コマンドと短い sh で行うことになる。
+
+```pascal
+program F01;
+uses Puy.Process;
+begin
+  // E0700。TCommand で変えられるのは環境変数、ディレクトリ、標準入出力、uid と gid だけ
+  TCommand.Create('id').Unshare([]).Status;
+end.
+```
+
+迂回: `Host.pas` の `Stage0` から `Stage2`。`pivot_root` の後はホストのコマンドを実行できなくなるので、
+ホスト側の root を指すファイル記述子を残しておく工夫が要った(DECISIONS.md D-06)。
+子プロセスの中で動く処理を Puy で書けないことが、一番大きな制約だった。
+
+## F-02 不足・高: ファイルの所有者、mode、シンボリックリンク、デバイスを扱う API がない
+
+pit F-01 と同じ。`ln`、`chown --reference`、`chmod --reference`、`mknod` を使う。
+
+```pascal
+program F02;
+uses System.IOUtils;
+begin
+  TFile.CreateSymbolicLink('l', 'target'); // E0700: `TFile` has no member `CreateSymbolicLink`
+end.
+```
+
+## F-03 不足・高: tar を読む API がない
+
+`System.Zip` はあるが tar はない。イメージのレイヤーは tar なので、一覧も展開も `tar` に頼る。
+一覧は `--quoting-style=c` の出力を解析している。
+
+```pascal
+program F03;
+uses Puy.Tar; // そのようなユニットはない
+begin
+end.
+```
+
+## F-04 不足・中: 自分の子でないプロセスにシグナルを送れない
+
+`TChildProcess.SendSignal` は `Spawn` したものにだけ使える。pid からは作れない。コンテナの 1 番の
+プロセス(子の子)と、別の端末で動いている `puybox up` に SIGTERM を送るのに、`sh -c 'kill -TERM PID'` を使う。
+
+```pascal
+program F04;
+uses Puy.Process, Puy.Signals;
+begin
+  TProcesses.Signal(1, TSignal.sigTerm); // E0700: `TProcesses` has no member `Signal`
+end.
+```
+
+プロセスの開始時刻や生存を調べる API もなく、`/proc/PID/stat` を自分で読む。
+
+## F-05 不足・中: ネットワークの設定(netlink)を扱う API がない
+
+ブリッジ、veth、アドレス、経路、nftables を扱うには `ip` と `nft` が要る。経路の一覧も取れないので、
+空いているサブネットは `ip route` の文字列から探す。コンテナ以外では使わないので、影響は中とした。
+
+```pascal
+program F05;
+uses Puy.Net.Sockets;
+begin
+  WriteLn(Length(TNetworkInterface.All)); // E0700: undeclared identifier
+end.
+```
+
+## F-06 書きにくさ・中: 標準ライブラリに説明がない
+
+`puy doc` は宣言だけを表示し、説明が付かない。`KillOnParentExit` が `SIGKILL` に対しても働くか、
+`THTTPClient` が別ホストへのリダイレクトで `Authorization` を外すか、`TZDecompressionStream` が
+連結された gzip を最後まで読むかは、動かして確かめるしかなかった(結果はどれも「はい」だった)。
+
+```
+$ puy doc TCommand.KillOnParentExit
+function KillOnParentExit(Value: Boolean = True): TCommand;
+```
+
+`puy help diff`(Delphi との違い)も「この版にはまだない」と出る。
+
+## F-07 不具合・中: 存在しないパスの例外が `EFileNotFoundException` でない
+
+`GetInfo` は `EInOutError` をそのまま出す。`EFileNotFoundException` という型があるので、それを捕まえる
+コードを書いたが、すり抜けた。
+
+```pascal
+program F07;
+uses System.SysUtils;
+begin
+  try
+    TFileSystem.Host.GetInfo('/nope', False);
+  except
+    on E: EFileNotFoundException do WriteLn('not found');  // 期待
+    on E: EInOutError do WriteLn(E.ClassName, ' ', E.ErrorCode); // 実際: EInOutError 2
+  end;
+end.
+```
+
+迂回: `ErrorCode` が 2(ENOENT)か 20(ENOTDIR)かを見る(`Base.pas` の `PathKind`)。
+
+## F-08 書きにくさ・低: `CopyFrom(Source, 0)` が、シークできないストリームで例外になる
+
+0 は「最後まで」の意味だが、先に `Size` を調べるため、展開のストリームには使えない。
+毎回、`Read` のループを書くことになる(`Registry.pas`、`Layers.pas`、`Proxy.pas` の 3 か所)。
+
+```pascal
+program F08;
+uses System.Classes, System.ZLib;
+begin
+  var Compressed := TMemoryStream.Create;
+  ZCompressStream(TStringStream.Create('hello'), Compressed);
+  Compressed.Seek(0, TSeekOrigin.soBeginning);
+  // EStreamError: the decompression stream can only seek forward
+  TMemoryStream.Create.CopyFrom(TZDecompressionStream.Create(Compressed), 0);
+end.
+```
+
+## F-09 書きにくさ・低: レコードを返す関数で、最初に `Default` を代入しなければならない
+
+すべてのフィールドに代入しても `E2001` と `E2000` になる。直し方はメッセージに出る。
+
+```pascal
+program F09;
+type
+  TPoint = record X, Y: Integer; end;
+function Make: TPoint;
+begin // E2001。先頭に Result := Default(TPoint); が要る
+  Result.X := 1;
+  Result.Y := 2;
+end;
+begin
+  WriteLn(Make.X);
+end.
+```
+
+## F-10 書きにくさ・低: 匿名メソッドを型なしの `var` に代入できない
+
+```pascal
+program F10;
+begin
+  var Show := procedure(Text: string) begin WriteLn(Text); end; // E0729
+  Show('a'); // 型を付けて var Show: TProc<string> := ... なら動く
+end.
+```
+
+## 使ってみて問題がなかったもの
+
+`pit` では使わなかった部分で、期待どおりに動いたもの。
+
+- `Puy.Process`: パイプ、プロセスグループ、`KillOnParentExit`(親が SIGKILL で死んでも子が終わる)
+- `Puy.Signals` と `Puy.Tasks`: シグナル、子の終了、時間切れを `TTask.Select` で同時に待てる。
+  `up` の監視ループはこれだけで書けた
+- `Puy.Net.Sockets`: 半分だけ閉じる接続を含む TCP の中継。40 並列と 50 MB の転送で確認
+- `Puy.Net.HttpClient`: TLS、環境変数のプロキシ、リダイレクト
+- `System.JSON.Readers`: トークンごとの行番号
+- 静的リンクされた 1 ファイルの実行形式: VM へそのままコピーして動いた
