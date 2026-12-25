@@ -346,7 +346,13 @@ end;
 
 procedure DeleteLink(const Name: string);
 begin
-  Run('ip', ['link', 'delete', Name]);
+  var Done := Tool('ip', ['link', 'delete', Name]).Output(False);
+  if Done.Status.Success then
+    Exit;
+  // The kernel removes the link of a container itself, some time after its last process has ended
+  for var Other in LinkNames do
+    if Other = Name then
+      raise EPuybox.CreateFmt('ip failed: %s', [Done.StderrText.Trim]);
 end;
 
 procedure CreateNat(const Table, Bridge, Subnet: string);
