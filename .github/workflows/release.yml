@@ -28,14 +28,14 @@ jobs:
         # The tests run dist/linux-x64/puybox as root with images of Docker Hub
         run: |
           puy fmt --check
-          puy build --target linux-x64
+          puy build --target linux-x64 --compress
           sudo env "PATH=$PATH" puy test -j 1
       - name: build zip files
         env:
           TAG: ${{ github.event.release.tag_name }}
         run: |
           for target in linux-x64 linux-arm64; do
-            puy build --target "$target"
+            puy build --target "$target" --compress
             zip -j "dist/puybox-$TAG-$target.zip" "dist/$target/puybox" README.md demo/compose.json
           done
       - name: attach to the release
