@@ -252,6 +252,19 @@ begin
   end;
 end;
 
+function ReadPort(const Node: TNode; const Path: string): TPort;
+begin
+  Result := Default(TPort);
+  var Text := TextOf(Node, Path);
+  try
+    Result := ParsePort(Text);
+  except
+    // With the line of this port and not of the list
+    on E: EPuybox do
+      Fail(Node, '%s', [E.Message]);
+  end;
+end;
+
 function ReadService(
   const Name: string;
   const Node: TNode;
@@ -287,8 +300,11 @@ begin
           Result.Volumes := Result.Volumes + [ReadVolume(Item, ItemPath, Volumes)];
       end
       else if Key = 'ports' then
-        for var Item in StringsOf(Value, ItemPath) do
-          Result.Ports := Result.Ports + [ParsePort(Item)]
+      begin
+        Expect(Value, TNodeKind.List, ItemPath);
+        for var Item in Value.Items do
+          Result.Ports := Result.Ports + [ReadPort(Item, ItemPath)];
+      end
       else if Key = 'depends_on' then
         Result.DependsOn := StringsOf(Value, ItemPath)
       else if Key = 'mem_limit' then

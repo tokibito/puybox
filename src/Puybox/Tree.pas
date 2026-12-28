@@ -1,7 +1,7 @@
 unit Puybox.Tree;
 
 // The first of the three layers of the input: a tree that does not know the file format it came
-// from. A reader for YAML would make the same tree.
+// from. This unit reads JSON, and Puybox.YamlTree makes the same tree from YAML.
 
 interface
 
@@ -12,10 +12,13 @@ type
   TNodeKind = (NullValue, Scalar, List, Map);
 
   TNode = class(TRefObject)
+  private
+    FLine: Integer;
+    function GetLine: Integer;
   public
     Kind: TNodeKind;
-    // Where the node starts in the file; 0 when it is not known
-    Line: Integer;
+    // Finds Line at its first use, for a reader that does not know it at once
+    FindLine: TFunc<Integer>;
     // Of a scalar. IsString is False for numbers, True and False
     Text: string;
     IsString: Boolean;
@@ -24,6 +27,8 @@ type
     Keys: TArray<string>;
     // nil when there is none
     function Find(const Key: string): TNode;
+    // Where the node stands in the file
+    property Line: Integer read GetLine;
   end;
 
 function ReadJson(const Text: string): TNode;
@@ -34,6 +39,13 @@ uses
   Puybox.Base,
   System.JSON.Readers,
   System.JSON.Types;
+
+function TNode.GetLine: Integer;
+begin
+  if (FLine = 0) and Assigned(FindLine) then
+    FLine := FindLine();
+  Result := FLine;
+end;
 
 function TNode.Find(const Key: string): TNode;
 begin
@@ -47,7 +59,7 @@ end;
 function ReadNode(const Reader: TJsonTextReader): TNode;
 begin
   Result := TNode.Create;
-  Result.Line := Reader.Line;
+  Result.FLine := Reader.Line;
   case Reader.TokenType of
     TJsonToken.StartObject:
     begin

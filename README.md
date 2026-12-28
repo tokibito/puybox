@@ -1,7 +1,7 @@
 # puybox
 
 Object Pascal([Puy](https://github.com/puy-lang/puy))だけで書いた、Linux 用のコンテナ実行ツール。
-Docker なしで Docker Hub のイメージを取得し、`compose.json` に書いた複数のコンテナを起動する。
+Docker なしで Docker Hub のイメージを取得し、`compose.yaml` に書いた複数のコンテナを起動する。
 
 目的は Puy の実用性の検証。結果は [REPORT.md](REPORT.md) にまとめた。
 
@@ -13,11 +13,11 @@ Docker なしで Docker Hub のイメージを取得し、`compose.json` に書�
 ```
 puybox pull IMAGE
 puybox run IMAGE [COMMAND [ARGUMENT...]]
-puybox up                 # ./compose.json を起動する。Ctrl+C で全部止まる
+puybox up                 # ここの compose.yaml を起動する。Ctrl+C で全部止まる
 puybox down [--volumes]   # 片付ける。--volumes で名前付きボリュームも消す
 ```
 
-`demo/compose.json` が、nginx と Valkey の 2 つを動かす例。
+`demo/compose.yaml` が、nginx と Valkey の 2 つを動かす例。
 
 動かすには root と次のものが要る(Ubuntu 24.04 で確認)。
 
@@ -27,7 +27,10 @@ puybox down [--volumes]   # 片付ける。--volumes で名前付きボリュー
 イメージとボリュームは `/var/lib/puybox`(`PUYBOX_ROOT` で変更できる)、実行中の状態は `/run/puybox` に置く。
 `down --volumes` の後も、取得したイメージは残る。
 
-## compose.json
+## compose.yaml
+
+`compose.yaml`、`compose.yml`、`compose.json` の順に探し、最初に見つけたものを使う。YAML では、アンカー、エイリアス、
+`<<` によるマージも使える。
 
 対応する項目は `image`、`command`、`environment`、`volumes`(名前付きのみ)、`ports`、`depends_on`(起動順だけ)、
 `mem_limit`。ほかの項目があると、項目名と行番号を示して止まる。

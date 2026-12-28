@@ -53,10 +53,10 @@ begin
   Assert(After = Before, 'before:'#10 + Before + 'after:'#10 + After);
 end;
 
-function MakeProject(const Text: string): TWorkDir;
+function MakeProject(const Text: string; const FileName: string = 'compose.json'): TWorkDir;
 begin
   Result := TWorkDir.Create;
-  TFile.WriteAllText(Result.Path + '/compose.json', Text);
+  TFile.WriteAllText(Result.Path + '/' + FileName, Text);
 end;
 
 // Runs the check until it gives True, for 40 seconds
@@ -231,7 +231,7 @@ end;
 procedure TheGoalThreeTimes;
 begin
   var Before := Snapshot;
-  var Work := MakeProject(TFile.ReadAllText('demo/compose.json'));
+  var Work := MakeProject(TFile.ReadAllText('demo/compose.yaml'), 'compose.yaml');
   for var Round := 1 to 3 do
   begin
     var Child := StartUp(Work);
@@ -262,7 +262,7 @@ end;
 procedure DownAfterAKilledUp;
 begin
   var Before := Snapshot;
-  var Work := MakeProject(TFile.ReadAllText('demo/compose.json'));
+  var Work := MakeProject(TFile.ReadAllText('demo/compose.yaml'), 'compose.yaml');
   // More than once, because the kernel removes the links of the dead containers at the same time
   for var Round := 1 to 5 do
   begin
@@ -321,6 +321,26 @@ begin
   Done := Puybox(['up'], Work.Path).Output(False);
   Assert(Done.Status.Success and Done.StdoutText.Contains('s | 8000000'), Done.StdoutText);
   CheckSame(Before);
+end;
+
+[Test]
+procedure ChoosesTheComposeFile;
+begin
+  var Work := MakeProject('not JSON');
+  var Refuse: TProc<string> := procedure(Message: string)
+  begin
+    var Done := Puybox(['up'], Work.Path).Output(False);
+    Assert((Done.Status.Code = 1) and Done.StderrText.Contains(Message), Done.StderrText);
+  end;
+  Refuse('compose.json: line 1');
+  TFile.WriteAllText(Work.Path + '/compose.yml', 'services:'#10'  s: {image: i, restart: no}');
+  Refuse('compose.yml: line 2: services.s.restart is not supported');
+  Refuse('using compose.yml of compose.yml, compose.json');
+  TFile.WriteAllText(Work.Path + '/compose.yaml', 'a: [');
+  Refuse('compose.yaml: line 1');
+  for var Name in ['compose.yaml', 'compose.yml', 'compose.json'] do
+    TFile.Delete(Work.Path + '/' + Name);
+  Refuse('there is no compose.yaml, compose.yml or compose.json here');
 end;
 
 [Test]
