@@ -5,6 +5,8 @@ interface
 implementation
 
 uses
+  Puy.Containers,
+  Puy.Paths,
   Puy.Testing,
   Puybox.Base,
   Puybox.Host,
@@ -78,24 +80,38 @@ procedure LayersReplaceAndDelete;
 begin
   var F := TFixture.Create;
   F.Apply(
-    TTarBuilder.Create.Add('5', './').Add('5', './etc/').Add('0', './etc/a', '1').Add(
-      '0',
-      './etc/b',
-      '1'
-    ).Add('5', 'opt').Add('0', 'opt/x', '1').Add('5', 'opt/sub').Add('0', 'opt/sub/y', '1').Add(
-      '2',
-      'link',
-      'etc'
-    ).Add('1', 'hard', './etc/a')
+    TTarBuilder.Create.Add('5', './')
+        .Add('5', './etc/')
+        .Add('0', './etc/a', '1')
+        .Add(
+          '0',
+          './etc/b',
+          '1'
+        )
+        .Add('5', 'opt')
+        .Add('0', 'opt/x', '1')
+        .Add('5', 'opt/sub')
+        .Add('0', 'opt/sub/y', '1')
+        .Add(
+          '2',
+          'link',
+          'etc'
+        )
+        .Add('1', 'hard', './etc/a')
   );
   Assert(F.Tree = './etc ./etc/a ./etc/b ./hard ./link ./opt ./opt/sub ./opt/sub/y ./opt/x');
   // The file in the opaque directory comes before the whiteout, and stays
   F.Apply(
-    TTarBuilder.Create.Add('0', 'etc/.wh.a').Add('0', 'etc/b', '2').Add('5', 'opt').Add(
-      '0',
-      'opt/new',
-      '2'
-    ).Add('0', 'opt/.wh..wh..opq').Add('0', '.wh.link')
+    TTarBuilder.Create.Add('0', 'etc/.wh.a')
+        .Add('0', 'etc/b', '2')
+        .Add('5', 'opt')
+        .Add(
+          '0',
+          'opt/new',
+          '2'
+        )
+        .Add('0', 'opt/.wh..wh..opq')
+        .Add('0', '.wh.link')
   );
   Assert(F.Tree = './etc ./etc/b ./hard ./opt ./opt/new');
   Assert(TFile.ReadAllText(F.RootFs + '/etc/b') = '2');
@@ -107,18 +123,25 @@ procedure LayersChangeTheKindOfAPath;
 begin
   var F := TFixture.Create;
   F.Apply(
-    TTarBuilder.Create.Add('5', 'd').Add('0', 'd/x', '1').Add('0', 'f', '1').Add(
-      '2',
-      'l',
-      F.Outside
-    )
+    TTarBuilder.Create.Add('5', 'd')
+        .Add('0', 'd/x', '1')
+        .Add('0', 'f', '1')
+        .Add(
+          '2',
+          'l',
+          F.Outside
+        )
   );
   F.Apply(
-    TTarBuilder.Create.Add('0', 'd', 'file').Add('5', 'f').Add('0', 'f/x', '2').Add('5', 'l').Add(
-      '0',
-      'l/keep',
-      'changed'
-    )
+    TTarBuilder.Create.Add('0', 'd', 'file')
+        .Add('5', 'f')
+        .Add('0', 'f/x', '2')
+        .Add('5', 'l')
+        .Add(
+          '0',
+          'l/keep',
+          'changed'
+        )
   );
   Assert(F.Tree = './d ./f ./f/x ./l ./l/keep');
   F.CheckOutside;
@@ -131,8 +154,8 @@ begin
   F.Refuse(TTarBuilder.Create.Add('0', '../outside/keep', 'x'), 'leaves the root');
   F.Refuse(TTarBuilder.Create.Add('0', 'a/../../outside/keep', 'x'), 'leaves the root');
   F.Refuse(TTarBuilder.Create.Add('0', F.Outside + '/keep', 'x'), 'is absolute');
-  F.Refuse(TTarBuilder.Create.Add('1', 'hard', '../outside/keep'), 'leaves the root');
-  F.Refuse(TTarBuilder.Create.Add('1', 'hard', F.Outside + '/keep'), 'is absolute');
+  F.Refuse(TTarBuilder.Create.Add('1', 'hard', '../outside/keep'), 'contains a ".." part');
+  F.Refuse(TTarBuilder.Create.Add('1', 'hard', F.Outside + '/keep'), 'is an absolute path');
   F.Refuse(TTarBuilder.Create.Add('0', '../outside/.wh.keep'), 'leaves the root');
   Assert(F.Tree = '');
 end;
@@ -143,21 +166,21 @@ begin
   var F := TFixture.Create;
   F.Refuse(
     TTarBuilder.Create.Add('2', 'l', F.Outside).Add('0', 'l/keep', 'x'),
-    'through the symbolic link l'
-  );
-  F.Refuse(
-    TTarBuilder.Create.Add('2', 'l', '../outside').Add('5', 'l').Add('0', 'l/keep', 'x'),
-    'through the symbolic link l'
+    '"l" is a symbolic link'
   );
   F.Refuse(
     TTarBuilder.Create.Add('2', 'l', F.Outside).Add('1', 'hard', 'l/keep'),
-    'through the symbolic link l'
+    '"l" is a symbolic link'
   );
   // A hard link to a symbolic link
   F.Refuse(
     TTarBuilder.Create.Add('2', 'l', F.Outside).Add('1', 'm', 'l').Add('0', 'm/keep', 'x'),
-    'through the symbolic link m'
+    '"m" is a symbolic link'
   );
+  // A directory that takes the place of the link is one of the root
+  F.Apply(TTarBuilder.Create.Add('2', 'n', F.Outside).Add('5', 'n').Add('0', 'n/keep', 'x'));
+  Assert(TFile.ReadAllText(F.RootFs + '/n/keep') = 'x');
+  F.CheckOutside;
 end;
 
 [Test]
@@ -165,9 +188,9 @@ procedure RefusesLinksOfALowerLayer;
 begin
   var F := TFixture.Create;
   F.Apply(TTarBuilder.Create.Add('2', 'l', F.Outside).Add('2', 'r', '../outside'));
-  F.Refuse(TTarBuilder.Create.Add('0', 'l/keep', 'x'), 'through the symbolic link l');
-  F.Refuse(TTarBuilder.Create.Add('0', 'r/new', 'x'), 'through the symbolic link r');
-  F.Refuse(TTarBuilder.Create.Add('1', 'hard', 'l/keep'), 'through the symbolic link l');
+  F.Refuse(TTarBuilder.Create.Add('0', 'l/keep', 'x'), '"l" is a symbolic link');
+  F.Refuse(TTarBuilder.Create.Add('0', 'r/new', 'x'), '"r" is a symbolic link');
+  F.Refuse(TTarBuilder.Create.Add('1', 'hard', 'l/keep'), '"l" is a symbolic link');
   F.Refuse(TTarBuilder.Create.Add('0', 'l/.wh.keep'), 'through the symbolic link l');
   F.Refuse(TTarBuilder.Create.Add('0', 'l/.wh..wh..opq'), 'through the symbolic link l');
   // The link itself can be removed
@@ -216,7 +239,7 @@ procedure DoesNotRemoveBelowAMount;
 begin
   var F := TFixture.Create;
   F.Apply(TTarBuilder.Create.Add('5', 'd').Add('5', 'd/mounted here'));
-  RunTool('mount --bind "$1" "$2"', [F.Outside, F.RootFs + '/d/mounted here']);
+  TMounts.Bind(F.Outside, F.RootFs + '/d/mounted here');
   try
     var E := AssertRaises<EPuybox>(
       procedure
@@ -226,7 +249,7 @@ begin
     );
     Assert(E.Message.Contains('still mounted'), E.Message);
   finally
-    RunTool('umount "$1"', [F.RootFs + '/d/mounted here']);
+    TMounts.Unmount(F.RootFs + '/d/mounted here');
   end;
   F.CheckOutside;
   RemoveTree(F.RootFs, F.RootFs + '/d');
@@ -234,20 +257,58 @@ begin
 end;
 
 [Test]
-procedure ReadsQuotedNames;
+procedure KeepsOwnersPermissionsAndOddNames;
+const
+  Name = 'a "b" \ é'#10' -> x';
 begin
-  var Entry := ParseTarLine(
-    'lrwxrwxrwx 0/0   0 2024-01-01 00:00 "a \"b\" \\ \303\251\n -> x" -> "t"'
+  var F := TFixture.Create;
+  F.Apply(
+    TTarBuilder.Create.Add('5', 'd', '', 1000, '1777').Add('0', 'd/' + Name, '1', 33, '4755')
   );
-  Assert(Entry.Kind = 'l');
-  Assert(Entry.Name = 'a "b" \ é'#10' -> x');
-  Assert(Entry.Link = 't');
-  AssertRaises<EPuybox>(
+  var Directory := TFile.GetInfo(F.RootFs + '/d');
+  Assert((Directory.UserId = 1000) and (Directory.GroupId = 1000));
+  Assert(TFilePermission.fpSticky in Directory.Permissions);
+  Assert(TFilePermission.fpOtherWrite in Directory.Permissions);
+  var Info := TFile.GetInfo(F.RootFs + '/d/' + Name);
+  Assert((Info.UserId = 33) and (Info.GroupId = 33));
+  Assert(TFilePermission.fpSetUserId in Info.Permissions);
+  Assert(not (TFilePermission.fpGroupWrite in Info.Permissions));
+end;
+
+[Test]
+procedure RefusesNamesThatAreNotUtf8;
+begin
+  var F := TFixture.Create;
+  var Layer := TTarBuilder.Create.Add('0', 'x').Bytes;
+  // The checksum of the header changes with the name
+  Layer[0] := $FF;
+  var Sum := 0;
+  for var I := 0 to 511 do
+    if (I >= 148) and (I < 156) then
+      Inc(Sum, 32)
+    else
+      Inc(Sum, Layer[I]);
+  for var I := 5 downto 0 do
+  begin
+    Layer[148 + I] := Byte(Ord('0') + Sum mod 8);
+    Sum := Sum div 8;
+  end;
+  TFile.WriteAllBytes(F.Outside + '.tar', Layer);
+  var E := AssertRaises<EPuybox>(
     procedure
     begin
-      ParseTarLine('-rw-r--r-- 0/0   0 2024-01-01 00:00 "\377"');
+      ApplyLayer(TPath.GetDirectoryName(F.RootFs), F.RootFs, F.Outside + '.tar');
     end
   );
+  Assert(E.Message.Contains('not UTF-8'), E.Message);
+end;
+
+[Test]
+procedure LeavesDevicesOut;
+begin
+  var F := TFixture.Create;
+  F.Apply(TTarBuilder.Create.Add('3', 'null').Add('6', 'fifo').Add('0', 'file', '1'));
+  Assert(F.Tree = './file');
 end;
 
 end.

@@ -22,8 +22,7 @@ puybox down [--volumes]   # 片付ける。--volumes で名前付きボリュー
 動かすには root と次のものが要る(Ubuntu 24.04 で確認)。
 
 - cgroup v2(memory コントローラーが有効なこと)、overlayfs、nftables
-- コマンド: tar、ln、chmod、chown、mknod、mount、umount、findmnt、unshare、nsenter(2.38 以降)、
-  pivot_root、setpriv、ip、nft、sysctl、rm、sh
+- `up` と `down` には、コマンド `ip`(iproute2)と `nft`(nftables)。`pull` と `run` は外部コマンドを使わない
 
 イメージとボリュームは `/var/lib/puybox`(`PUYBOX_ROOT` で変更できる)、実行中の状態は `/run/puybox` に置く。
 `down --volumes` の後も、取得したイメージは残る。
@@ -36,13 +35,13 @@ puybox down [--volumes]   # 片付ける。--volumes で名前付きボリュー
 ## 開発
 
 ```
-curl -fsSL https://github.com/puy-lang/puy/releases/download/v0.3.0/install.sh | PUY_VERSION=0.3.0 sh
+curl -fsSL https://github.com/puy-lang/puy/releases/download/v0.4.0/install.sh | PUY_VERSION=0.4.0 sh
 export PATH="$HOME/.puy/bin:$PATH"
 puy build && puy test -j 1
 ```
 
 テストは実際のイメージを動かし、マウントやリンクの残りを調べる。root で、使い捨ての仮想マシンの中で実行する。
-8080 番のポートを使い、前後の状態を比べるので、`-j 1` が要る。
+8080 番のポートを使い、前後の状態を比べるので、`-j 1` が要る。状態を調べるのに、findmnt、ip、nft、ps なども使う。
 
 GitHub でリリースを公開すると、`.github/workflows/release.yml` がテストとビルドを行い、zip(linux-x64、linux-arm64)を
 リリースに添付する。リリースの実行ファイルは `--compress` で圧縮してあり、起動のたびに自分をメモリ上(memfd)に展開する。

@@ -205,16 +205,7 @@ begin
     if Response.StatusCode <> 200 then
       raise EPuybox.CreateFmt('%s%s: HTTP %d', [FServer, Path, Response.StatusCode]);
     var Target := TFile.Create(FileName);
-    var Source := Response.ContentStream;
-    var Buffer: TBytes;
-    SetLength(Buffer, 65536);
-    while True do
-    begin
-      var Count := Source.Read(Buffer, 0, Length(Buffer));
-      if Count = 0 then
-        Break;
-      Target.WriteBuffer(Buffer, Count);
-    end;
+    Target.CopyFrom(Response.ContentStream, 0);
     Target.Close;
     Exit;
   end;

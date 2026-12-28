@@ -6,7 +6,7 @@ interface
 
 uses
   Puy.Process,
-  Puybox.Host,
+  Puybox.Launch,
   Puybox.Registry;
 
 type
@@ -31,9 +31,7 @@ type
     Name: string;
     constructor Create(const RootFs: string; const Image: TImage; const Options: TContainerOptions);
     procedure Start(const Stdin, Stdout, Stderr: TStdio);
-    // Until the namespaces exist
-    procedure WaitUntilReady;
-    // To process 1 of the container
+    // Process is process 1 of the container
     procedure Terminate;
     procedure Kill;
     property Process: TChildProcess read FProcess;
@@ -45,6 +43,7 @@ implementation
 
 uses
   Puybox.Base,
+  Puybox.Host,
   Puybox.Runtime,
   System.IOUtils,
   System.SysUtils;
@@ -72,6 +71,26 @@ begin
   end;
 end;
 
+// False when it is not a number, but a name
+function TryReadId(const Text: string; var Id: Cardinal): Boolean;
+begin
+  var Value: Int64;
+  if not Int64.TryParse(Text, Value) then
+    Exit(False);
+  // The last number stands for no user or group
+  if (Value < 0) or (Value >= High(Cardinal)) then
+    raise EPuybox.CreateFmt('the image has an invalid user or group: %s', [Text]);
+  Id := Cardinal(Value);
+  Result := True;
+end;
+
+function ReadId(const Text: string): Cardinal;
+begin
+  Result := 0;
+  if not TryReadId(Text, Result) then
+    raise EPuybox.CreateFmt('the image has an invalid user or group: %s', [Text]);
+end;
+
 // User is NAME, UID, NAME:GROUP and so on. Returns the home directory
 function FindUser(const RootFs, User: string; var Launch: TLaunch): string;
 begin
@@ -87,15 +106,15 @@ begin
   if UserPart = '' then
     UserPart := '0';
   var UserName := '';
-  var Found := Int64.TryParse(UserPart, Launch.UserId);
+  var Found := TryReadId(UserPart, Launch.UserId);
   Launch.GroupId := 0;
   for var Row in ReadTable(RootFs, 'etc/passwd', 7) do
     if (Row[0] = UserPart) or (Row[2] = UserPart) then
     begin
       Found := True;
       UserName := Row[0];
-      Launch.UserId := StrToInt64(Row[2]);
-      Launch.GroupId := StrToInt64(Row[3]);
+      Launch.UserId := ReadId(Row[2]);
+      Launch.GroupId := ReadId(Row[3]);
       Result := Row[5];
       Break;
     end;
@@ -104,12 +123,12 @@ begin
   var Groups := ReadTable(RootFs, 'etc/group', 4);
   if GroupPart <> '' then
   begin
-    Found := Int64.TryParse(GroupPart, Launch.GroupId);
+    Found := TryReadId(GroupPart, Launch.GroupId);
     for var Row in Groups do
       if Row[0] = GroupPart then
       begin
         Found := True;
-        Launch.GroupId := StrToInt64(Row[2]);
+        Launch.GroupId := ReadId(Row[2]);
       end;
     if not Found then
       raise EPuybox.CreateFmt('the image has no group %s', [GroupPart]);
@@ -118,7 +137,7 @@ begin
     for var Row in Groups do
       for var Member in Row[3].Split([',']) do
         if Member = UserName then
-          Launch.ExtraGroups := Launch.ExtraGroups + [Row[2]];
+          Launch.ExtraGroups := Launch.ExtraGroups + [ReadId(Row[2])];
 end;
 
 function HasVariable(const Environment: TArray<string>; const Name: string): Boolean;
@@ -196,13 +215,10 @@ begin
 
   FLaunch.Bundle := ContainersDir(Options.Key) + '/' + Options.Name;
   var Upper := FLaunch.Bundle + '/upper';
-  var Directories: TArray<string> := ['/upper', '/work', '/merged', '/dev/shm'];
-  for var Directory in Directories do
+  for var Directory in ['/upper', '/work', '/merged'] do
     TDirectory.CreateDirectory(FLaunch.Bundle + Directory);
-  MakeDevSkeleton(FLaunch.Bundle + '/dev');
   CopyOwnerAndMode(RootFs, Upper);
-  var Needed: TArray<string> := ['proc', 'dev', 'etc'];
-  for var Directory in Needed do
+  for var Directory in ['proc', 'dev', 'etc'] do
     MakeInUpper(RootFs, Upper, Directory);
   for var Volume in FLaunch.Volumes do
     MakeInUpper(RootFs, Upper, Volume.Target);
@@ -222,33 +238,9 @@ begin
   FProcess := SpawnContainer(FLaunch, Stdin, Stdout, Stderr);
 end;
 
-procedure TContainer.WaitUntilReady;
-begin
-  var Status: TExitStatus;
-  while not TFile.Exists(FLaunch.Bundle + '/ready') do
-  begin
-    if FProcess.TryWait(Status) then
-      raise EPuybox.CreateFmt('%s could not start: %s', [Name, Status.ToString]);
-    Sleep(5);
-  end;
-end;
-
 procedure TContainer.Terminate;
 begin
-  // The child of puybox is a shell; process 1 of the container is the child of that
-  var Parent := IntToStr(Int64(FProcess.Pid));
-  var Children := '';
-  try
-    Children := ReadText('/proc/' + Parent + '/task/' + Parent + '/children').Trim;
-  except
-    // It has ended
-    on E: EInOutError do
-      Exit;
-  end;
-  if Children = '' then
-    Kill
-  else
-    SendTerm(StrToInt64(Children.Split([' '])[0]));
+  FProcess.Terminate;
 end;
 
 procedure TContainer.Kill;

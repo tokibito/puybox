@@ -9,8 +9,10 @@ function RunPuybox(const Args: TArray<string>): Integer;
 implementation
 
 uses
+  Puy.Workers,
   Puybox.Base,
   Puybox.Compose,
+  Puybox.Launch,
   Puybox.Layers,
   Puybox.Registry,
   System.SysUtils;
@@ -48,7 +50,10 @@ end;
 function RunPuybox(const Args: TArray<string>): Integer;
 begin
   try
-    Result := Dispatch(Args);
+    if TAppWorker.Role = InitRole then
+      Result := RunInit(Args[0])
+    else
+      Result := Dispatch(Args);
   except
     on E: Exception do
     begin
