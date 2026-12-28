@@ -59,7 +59,9 @@ begin
   var Before := Snapshot;
   var Work := TWorkDir.Create;
   TFile.WriteAllText(Work.Path + '/data', 'one');
-  var Text := 'FROM alpine'#10 + 'ENV A=1 B="two words"'#10 + 'WORKDIR /work'#10 +
+  // A command of its own each time, or the first build would find the layers of the last test
+  var Text := 'FROM alpine'#10 + 'ENV A=1 B="two words" ID=' + TGUID.NewGuid.ToString + #10 +
+      'WORKDIR /work'#10 +
       'RUN echo $A $B > first'#10 + 'COPY data .'#10 + 'RUN cat first data > second'#10 +
       'CMD cat second; pwd'#10;
   var Log := Build(Work, Text, ['--network', 'none']);
