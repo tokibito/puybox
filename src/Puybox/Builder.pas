@@ -49,8 +49,10 @@ uses
   Puybox.Container,
   Puybox.Copy,
   Puybox.Dockerfile,
+  Puybox.Health,
   Puybox.Host,
   Puybox.Layers,
+  Puybox.Limits,
   Puybox.RootFs,
   Puybox.Runtime,
   System.IOUtils;
@@ -318,6 +320,35 @@ begin
   end;
 end;
 
+// HEALTHCHECK [--interval=30s ...] CMD COMMAND, or NONE
+function ReadHealth(const Instruction: TInstruction; const Shell: TArray<string>): THealthcheck;
+begin
+  Result := Default(THealthcheck);
+  if SameText(Instruction.Text, 'NONE') then
+  begin
+    Result.Test := ['NONE'];
+    Exit;
+  end;
+  if not UpperCase(Instruction.Text).StartsWith('CMD ') then
+    raise EPuybox.Create('it must be NONE or CMD COMMAND');
+  var Command := Default(TInstruction);
+  Command.Text := Instruction.Text.Substring(4).Trim;
+  ReadList(Command);
+  if Command.IsList then
+    Result.Test := ['CMD'] + Command.List
+  else
+    Result.Test := ['CMD'] + Shell + [Command.Text];
+  if Instruction.Flag('interval') <> '' then
+    Result.Interval := ParseDuration(Instruction.Flag('interval'));
+  if Instruction.Flag('timeout') <> '' then
+    Result.Timeout := ParseDuration(Instruction.Flag('timeout'));
+  if Instruction.Flag('start-period') <> '' then
+    Result.StartPeriod := ParseDuration(Instruction.Flag('start-period'));
+  if Instruction.Flag('start-interval') <> '' then
+    Result.StartInterval := ParseDuration(Instruction.Flag('start-interval'));
+  Result.Retries := StrToIntDef(Instruction.Flag('retries'), 0);
+end;
+
 procedure TBuilder.Execute(const Instruction: TInstruction; var State: TState);
 begin
   var Name := Instruction.Name;
@@ -360,8 +391,16 @@ begin
       raise EPuybox.Create('it must be a list: ["/bin/sh", "-c"]');
     State.Shell := Instruction.List;
   end
-  else if (Name = 'VOLUME') or (Name = 'STOPSIGNAL') or (Name = 'HEALTHCHECK') then
-    Note(Format('line %d: %s has no effect', [Instruction.Line, Name]));
+  else if Name = 'STOPSIGNAL' then
+  begin
+    State.Image.StopSignal := Expand(Instruction.Text, VariablesOf(State));
+    // Raises when it is not one
+    SignalNumber(State.Image.StopSignal);
+  end
+  else if Name = 'HEALTHCHECK' then
+    State.Image.Health := ReadHealth(Instruction, State.Shell)
+  else if Name = 'VOLUME' then
+    Note(Format('line %d: VOLUME has no effect', [Instruction.Line]));
   // EXPOSE, LABEL and MAINTAINER are notes for the reader
 end;
 
@@ -398,6 +437,7 @@ begin
   Options.Hosts := '127.0.0.1'#9'puybox'#10;
   Options.Environment := Args;
   Options.Mode := FOptions.Network;
+  Options.Rights := TRights.Default_;
   if FOptions.Network = TNetworkMode.Bridge then
   begin
     if FNetwork = nil then
@@ -548,6 +588,7 @@ begin
   // Only what the target needs
   Start(Index);
   Result := FStates[Index].Image;
+  Result.Created := FormatDateTime('yyyy-mm-dd"T"hh:nn:ss"Z"', TInstant.Now.ToDateTime);
 end;
 
 function BuildUntil(

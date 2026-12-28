@@ -5,8 +5,11 @@ interface
 implementation
 
 uses
+  Puy.Process,
   Puy.Testing,
   Puybox.Base,
+  Puybox.Container,
+  Puybox.Health,
   Puybox.Model,
   Puybox.Network,
   Puybox.Tree,
@@ -99,6 +102,74 @@ begin
   Assert((JoinStrings(B.Build.Args, '|') = 'A=1') and (B.Build.Network = TNetworkMode.Host));
 end;
 
+[Test]
+procedure ReadsHowToRun;
+begin
+  var Project := ReadProject(
+    ReadYaml(
+      'services:'#10'  a:'#10'    image: i'#10'    restart: on-failure:2'#10 +
+          '    depends_on: {b: {condition: service_healthy}, c: {condition: service_completed_successfully}}'#10 +
+          '    cap_drop: [ALL]'#10'    cap_add: [NET_ADMIN, cap_chown]'#10 +
+          '    security_opt: ["no-new-privileges:true"]'#10'  b:'#10'    image: i'#10'    restart: no'#10 +
+          '    healthcheck: {test: a b, interval: 1m30s, retries: 2, start_period: 500ms}'#10 +
+          '  c: {image: i, restart: always, healthcheck: {disable: true}}'
+    )
+  );
+  var A := Project.Services[2];
+  Assert((A.Name = 'a') and (Length(A.DependsOn) = 2));
+  Assert((A.DependsOn[0].Service = 'b') and (A.DependsOn[0].Condition = TCondition.Healthy));
+  Assert(A.DependsOn[1].Condition = TCondition.Completed);
+  Assert(A.Rights.NoNewPrivileges);
+  Assert(A.Rights.Capabilities = [TLinuxCapability.NetAdmin, TLinuxCapability.Chown]);
+  Assert(A.Restart.IsDue(1, 1) and not A.Restart.IsDue(1, 2) and not A.Restart.IsDue(0, 0));
+  var B := Project.Services[0];
+  Assert((JoinStrings(B.Health.Test, '|') = 'CMD-SHELL|a b') and (B.Health.Interval = 90000));
+  Assert((B.Health.Retries = 2) and (B.Health.StartPeriod = 500));
+  Assert(not B.Restart.IsDue(1, 0) and not B.Rights.NoNewPrivileges);
+  Assert(TLinuxCapability.Chown in B.Rights.Capabilities);
+  Assert(not (TLinuxCapability.SysAdmin in B.Rights.Capabilities));
+  var C := Project.Services[1];
+  Assert(C.Restart.IsDue(0, 1000) and not C.Health.IsActive);
+end;
+
+[Test]
+procedure TracksTheHealth;
+begin
+  var Check := Default(THealthcheck);
+  Check.Test := ['CMD', 'x'];
+  Check.StartPeriod := 1000;
+  Check.SetDefaults;
+  Assert((Check.Interval = 30000) and (Check.Retries = 3));
+  var Tracker := Default(THealthTracker);
+  Tracker.Status := Starting;
+  // Failures count only after the start period
+  for var I := 1 to 5 do
+    Assert(not Tracker.Add(Check, False, 900));
+  Assert(not Tracker.Add(Check, False, 1000) and not Tracker.Add(Check, False, 1100));
+  Assert(Tracker.Add(Check, False, 1200) and (Tracker.Status = Unhealthy));
+  Assert(Tracker.Add(Check, True, 1300) and (Tracker.Status = Healthy));
+  // In a row
+  Assert(not Tracker.Add(Check, False, 0) and not Tracker.Add(Check, False, 0));
+  Assert(not Tracker.Add(Check, True, 0) and not Tracker.Add(Check, False, 0));
+  Assert(ParseDuration('1h2m3s4ms') = 3723004);
+  var Other := Default(THealthcheck);
+  Other.Interval := 5;
+  Assert((Check.MergedWith(Other).Interval = 5) and (Check.MergedWith(Other).Test[1] = 'x'));
+end;
+
+[Test]
+procedure KnowsSignals;
+begin
+  Assert((SignalNumber('') = 15) and (SignalNumber('SIGQUIT') = 3) and (SignalNumber('int') = 2));
+  Assert((SignalNumber('37') = 37) and (SignalNumber('SIGRTMIN+3') = 37));
+  AssertRaises<EPuybox>(
+    procedure
+    begin
+      SignalNumber('SIGNOPE');
+    end
+  );
+end;
+
 procedure Refuse(const Text, Message: string);
 begin
   var E := AssertRaises<EPuybox>(
@@ -118,9 +189,16 @@ end;
 [Test]
 procedure NamesWhatIsNotSupported;
 begin
-  RefuseItem('"restart": "always"', 'line 2: services.s.restart is not supported');
-  RefuseItem('"healthcheck": {}', 'services.s.healthcheck is not supported');
-  RefuseItem('"depends_on": {"a": {}}', 'line 2: services.s.depends_on must be a list');
+  RefuseItem('"tty": true', 'line 2: services.s.tty is not supported');
+  RefuseItem('"restart": "sometimes"', 'line 2: restart must be');
+  RefuseItem('"restart": "on-failure:x"', 'invalid number of restarts');
+  RefuseItem('"healthcheck": {"x": 1}', 'services.s.healthcheck.x is not supported');
+  RefuseItem('"healthcheck": {"test": ["wget"]}', 'must start with CMD');
+  RefuseItem('"healthcheck": {"interval": "5"}', 'invalid duration');
+  RefuseItem('"depends_on": {"a": {"restart": true}}', 'depends_on.a.restart is not supported');
+  RefuseItem('"depends_on": {"a": {"condition": "x"}}', 'unknown condition x');
+  RefuseItem('"cap_add": ["SYS_NOTHING"]', 'unknown capability: SYS_NOTHING');
+  RefuseItem('"security_opt": ["seccomp:x"]', 'seccomp:x is not supported');
   RefuseItem('"volumes": ["./x:/y"]', 'only named volumes');
   RefuseItem('"volumes": ["w:/y"]', 'the volume w is not in');
   RefuseItem('"volumes": ["v:/a/../.."]', 'leaves the root');
@@ -192,15 +270,15 @@ procedure FindsTheLinesOfYaml;
 begin
   // The words come more than once, also in comments and in values
   var Text := '''
-    # restart: image: s:
+    # tty: image: s:
     services:
-      restart:
-        image: "restart: x"
+      tty:
+        image: "tty: x"
       s:
         image: i
         %s
     ''';
-  RefuseYaml(Format(Text, ['"restart": always']), 'line 7: services.s.restart is not supported');
+  RefuseYaml(Format(Text, ['"tty": always']), 'line 7: services.s.tty is not supported');
   RefuseYaml(Format(Text, ['ports:'#10'    - 80:80'#10'    - 53:53/udp']), 'line 9: only TCP');
   RefuseYaml(Format(Text, ['volumes: ["./x:/y"]']), 'line 7: services.s.volumes: only named');
   RefuseYaml(Format(Text, ['mem_limit: 1.5']), 'line 7: invalid size: 1.5');

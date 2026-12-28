@@ -41,6 +41,8 @@ type
 
 function ReadDockerfile(const Text: string): TDockerfile;
 procedure FailAt(Line: Integer; const Message: string; const Args: array of const);
+// Sets IsList and List when Text is a list of strings
+procedure ReadList(var Instruction: TInstruction);
 
 // At blanks outside of quotes. The quotes stay
 function SplitWords(const Text: string): TArray<string>;

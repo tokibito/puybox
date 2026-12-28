@@ -13,6 +13,8 @@ uses
 procedure RemoveTree(const Root, Path: string);
 procedure CopyOwnerAndMode(const Source, Target: string);
 function HasSameOwnerAndMode(const One, Other: string): Boolean;
+// Of all files below Path. A file with two names counts twice
+function SizeOfTree(const Path: string): Int64;
 function CgroupRoot: string;
 
 // The network
@@ -100,6 +102,18 @@ begin
   var A := TFile.GetInfo(One);
   var B := TFile.GetInfo(Other);
   Result := (A.UserId = B.UserId) and (A.GroupId = B.GroupId) and (A.Permissions = B.Permissions);
+end;
+
+function SizeOfTree(const Path: string): Int64;
+begin
+  Result := 0;
+  if PathKind(Path) <> TPathKind.Directory then
+    Exit;
+  for var Entry in TFileSystem.Host.ListDirectory(Path) do
+    if Entry.Kind = TFileKind.fkDirectory then
+      Result := Result + SizeOfTree(Path + '/' + Entry.Name)
+    else if Entry.Kind = TFileKind.fkFile then
+      Result := Result + TFileSystem.Host.GetInfo(Path + '/' + Entry.Name, False).Size;
 end;
 
 function CgroupRoot: string;

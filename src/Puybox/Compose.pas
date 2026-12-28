@@ -5,49 +5,66 @@ unit Puybox.Compose;
 interface
 
 uses
+  Puybox.Limits,
   Puybox.Network;
+
+const
+  // What App looks for in TAppWorker.Role
+  SupervisorRole = 'supervisor';
 
 // Runs one container with the streams of puybox. Returns its exit code
 function RunOne(
   const ImageName: string;
   const Command: TArray<string>;
-  Mode: TNetworkMode
+  Mode: TNetworkMode;
+  const Rights: TRights
 ): Integer;
-// Runs the project of the compose file in this directory until all containers have ended or a signal comes
+
+// The project of the compose file in this directory
+
+// Until all containers have ended or a signal comes
 function Up: Integer;
+// Returns when all services have started. A process goes on behind it
+function UpDetached: Integer;
+// The role of that process
+function SupervisorMain: Integer;
 procedure Down(WithVolumes: Boolean);
+procedure ShowServices;
+procedure ShowLogs(const Services: TArray<string>; Tail: Integer; Follow: Boolean);
+function ExecIn(const Service: string; const Command: TArray<string>): Integer;
+// Not only those of a project
+procedure ShowImages;
 
 implementation
 
 uses
+  Puy.Console,
   Puy.IO,
-  Puy.Net.Sockets,
-  Puy.Paths,
   Puy.Process,
   Puy.Signals,
   Puy.Tasks,
   Puybox.Base,
-  Puybox.Builder,
   Puybox.Container,
+  Puybox.Host,
   Puybox.Launch,
   Puybox.Layers,
   Puybox.Model,
-  Puybox.Proxy,
+  Puybox.ProjectLog,
   Puybox.Registry,
   Puybox.Runtime,
+  Puybox.Supervisor,
   Puybox.Tree,
   Puybox.YamlTree,
+  System.Generics.Collections,
   System.IOUtils,
+  System.Math,
   System.SysUtils;
-
-const
-  // From SIGTERM to SIGKILL, in milliseconds
-  StopTimeout = 10000;
 
 function RunOne(
   const ImageName: string;
   const Command: TArray<string>;
-  Mode: TNetworkMode
+  Mode: TNetworkMode;
+  const Rights: TRights
 ): Integer;
 begin
   var Registry := TRegistry.Create(DataRoot);
@@ -62,6 +79,7 @@ begin
   Options.Command := Command;
   Options.Hosts := '127.0.0.1'#9'puybox'#10;
   Options.Mode := Mode;
+  Options.Rights := Rights;
   var Signals := TSignals.Watch([TSignal.sigTerm, TSignal.sigInt, TSignal.sigHup]);
   try
     if Mode = TNetworkMode.Bridge then
@@ -72,234 +90,10 @@ begin
     var Received := Signals.Receiving;
     var Cases: TArray<ISelectCase> := [Exited, Received];
     while TTask.Select(Cases) = 1 do
-      Container.Terminate;
+      Container.Process.Terminate;
     Result := ExitCodeOf(Exited.Value);
   finally
     CleanUp(Options.Key);
-  end;
-end;
-
-// Writes the output of a container line by line behind its name
-procedure CopyLog(const Source: TIOStream; const Prefix: string);
-const
-  LongestLine = 65536;
-begin
-  var Buffer: TBytes;
-  SetLength(Buffer, 4096);
-  var Rest: TBytes := nil;
-  while True do
-  begin
-    var Count := Source.Read(Buffer, 0, Length(Buffer));
-    Rest := Rest + Copy(Buffer, 0, Count);
-    var Start := 0;
-    for var I := 0 to High(Rest) do
-      if Rest[I] = 10 then
-      begin
-        WriteLn(Prefix, TEncoding.UTF8.GetString(Copy(Rest, Start, I - Start)));
-        Start := I + 1;
-      end;
-    Rest := Copy(Rest, Start, Length(Rest) - Start);
-    if (Rest <> nil) and ((Count = 0) or (Length(Rest) > LongestLine)) then
-    begin
-      WriteLn(Prefix, TEncoding.UTF8.GetString(Rest));
-      Rest := nil;
-    end;
-    Flush(Output);
-    if Count = 0 then
-      Exit;
-  end;
-end;
-
-procedure StartLog(var Logs: TArray<ITask>; const Source: TIOStream; const Prefix: string);
-begin
-  Logs := Logs + [
-    TTask.Detached(
-      procedure
-      begin
-        CopyLog(Source, Prefix);
-      end
-    )
-  ];
-end;
-
-type
-  TRun = class(TRefObject)
-  private
-    FProject: TProject;
-    FKey: string;
-    FNetwork: TNetwork;
-    // Held until this ends
-    FLock: TFileLock;
-    FSignals: TSignalWatcher;
-    FContainers: TArray<TContainer>;
-    FProxies: TArray<TPortProxy>;
-    FLogs: TArray<ITask>;
-    procedure StartService(Index: Integer; const Image: TImage);
-    procedure StopAll;
-    // Returns the exit code of puybox
-    function WaitForAll: Integer;
-  public
-    constructor Create(const Project: TProject);
-    function Execute: Integer;
-  end;
-
-constructor TRun.Create(const Project: TProject);
-begin
-  inherited Create;
-  FProject := Project;
-  FKey := ProjectKey(GetCurrentDir);
-end;
-
-procedure TRun.StartService(Index: Integer; const Image: TImage);
-begin
-  var Service := FProject.Services[Index];
-  var Options := Default(TContainerOptions);
-  Options.Key := FKey;
-  Options.Name := Service.Name;
-  Options.HostName := Service.Name;
-  Options.HasCommand := Service.HasCommand;
-  Options.Command := Service.Command;
-  Options.Environment := Service.Environment;
-  Options.MemoryLimit := Service.MemoryLimit;
-  Options.Network := FNetwork;
-  Options.Index := Index;
-  for var I := 0 to High(FProject.Services) do
-    Options.Hosts := Options.Hosts + FNetwork.AddressOf_(I) + #9 + FProject.Services[I].Name + #10;
-  for var Volume in Service.Volumes do
-  begin
-    var Mount := Default(TVolumeMount);
-    Mount.Source := VolumesDir(FKey) + '/' + Volume.Volume;
-    Mount.Target := Volume.Target;
-    Mount.ReadOnly := Volume.ReadOnly;
-    TDirectory.CreateDirectory(Mount.Source);
-    Options.Volumes := Options.Volumes + [Mount];
-  end;
-
-  var Container := TContainer.Create(Image, Options);
-  Container.Start(TStdio.Null, TStdio.Pipe, TStdio.Pipe);
-  FContainers := FContainers + [Container];
-  StartLog(FLogs, Container.Process.Stdout, Service.Name + ' | ');
-  StartLog(FLogs, Container.Process.Stderr, Service.Name + ' | ');
-  Note('started ' + Service.Name);
-end;
-
-procedure TRun.StopAll;
-begin
-  // The ones that need others go first
-  for var I := High(FContainers) downto 0 do
-  begin
-    var Container := FContainers[I];
-    var Exited := Container.Process.Exited;
-    if Exited.IsDone then
-      Continue;
-    Note('stopping ' + Container.Name);
-    Container.Terminate;
-    // A second signal ends the patience
-    var Cases: TArray<ISelectCase> := [Exited, TTask.After(StopTimeout), FSignals.Receiving];
-    if TTask.Select(Cases) <> 0 then
-    begin
-      Container.Kill;
-      Exited.Wait;
-    end;
-  end;
-end;
-
-function TRun.WaitForAll: Integer;
-begin
-  Result := 0;
-  var Running := FContainers;
-  while Running <> nil do
-  begin
-    var Received := FSignals.Receiving;
-    var Cases: TArray<ISelectCase> := [Received];
-    for var Container in Running do
-      Cases := Cases + [Container.Process.Exited];
-    var Index := TTask.Select(Cases) - 1;
-    if Index < 0 then
-    begin
-      StopAll;
-      // As a shell reports a process that a signal has ended
-      if Received.Value = TSignal.sigInt then
-        Exit(130);
-      Exit(143);
-    end;
-    var Code := ExitCodeOf(Running[Index].Process.Wait);
-    Note(Format('%s has ended with exit code %d', [Running[Index].Name, Code]));
-    if (Code <> 0) and (Result = 0) then
-      Result := Code;
-    var Others: TArray<TContainer> := nil;
-    for var I := 0 to High(Running) do
-      if I <> Index then
-        Others := Others + [Running[I]];
-    Running := Others;
-  end;
-end;
-
-// Always looks at the files, because the cache makes that fast when nothing has changed
-function BuildService(const Registry: TRegistry; const Service: TService): TImage;
-begin
-  Note('building ' + Service.Name);
-  var Options := Default(TBuildOptions);
-  Options.Context := Service.Build.Context;
-  Options.FileName := Service.Build.Dockerfile;
-  if not Options.FileName.StartsWith('/') then
-    Options.FileName := Options.Context + '/' + Options.FileName;
-  Options.Target := Service.Build.Target;
-  Options.Args := Service.Build.Args;
-  Options.Network := Service.Build.Network;
-  Result := BuildImage(Registry, Options);
-  if Service.Image <> '' then
-    Registry.Tag(Service.Image, Result);
-end;
-
-function TRun.Execute: Integer;
-begin
-  // Only the lock tells two that start at the same moment apart; the state also knows one that runs
-  // with another PUYBOX_ROOT
-  TDirectory.CreateDirectory(DataRoot + '/locks');
-  if not TFileLock.TryAcquire(DataRoot + '/locks/' + FKey, FLock) or ReadOwner(FKey).IsAlive then
-    raise EPuybox.Create('this project is already running');
-  if Length(FProject.Services) > MostContainers then
-    raise EPuybox.Create('too many services');
-  // Everything that takes long comes before the first change to the computer
-  var Registry := TRegistry.Create(DataRoot);
-  var Images: TArray<TImage> := nil;
-  for var Service in FProject.Services do
-  begin
-    var Image: TImage;
-    if Service.HasBuild then
-      Image := BuildService(Registry, Service)
-    else
-      Image := Registry.Get(Service.Image);
-    Images := Images + [Image];
-    UnpackImage(DataRoot, Registry, Image);
-  end;
-
-  FSignals := TSignals.Watch([TSignal.sigInt, TSignal.sigTerm, TSignal.sigHup]);
-  // What a run that was killed has left
-  CleanUp(FKey);
-  try
-    FNetwork := TNetwork.Create(FKey, GetCurrentDir);
-    // Before the containers, because a port can be in use
-    for var I := 0 to High(FProject.Services) do
-      for var Port in FProject.Services[I].Ports do
-        FProxies := FProxies +
-            [
-              TPortProxy.Create(
-                Port.HostAddress,
-                Port.HostPort,
-                TIPEndPoint.Create(TIPAddress.Parse(FNetwork.AddressOf_(I)), Port.ContainerPort)
-              )
-            ];
-    for var I := 0 to High(FProject.Services) do
-      StartService(I, Images[I]);
-    Result := WaitForAll;
-    for var Log in FLogs do
-      Log.Wait;
-  finally
-    for var Proxy in FProxies do
-      Proxy.Stop;
-    CleanUp(FKey);
   end;
 end;
 
@@ -314,24 +108,98 @@ begin
     raise EPuybox.Create('there is no compose.yaml, compose.yml or compose.json here');
 end;
 
-function Up: Integer;
+function LoadProject: TProject;
 begin
   var Files := ComposeFiles;
   var FileName := Files[0];
   if Length(Files) > 1 then
     Note(Format('using %s of %s', [FileName, JoinStrings(Files, ', ')]));
-  var Project: TProject;
   try
     var Text := ReadText(FileName);
     if FileName.EndsWith('.json') then
-      Project := ReadProject(ReadJson(Text))
+      Result := ReadProject(ReadJson(Text))
     else
-      Project := ReadProject(ReadYaml(Text));
+      Result := ReadProject(ReadYaml(Text));
   except
     on E: EPuybox do
       raise EPuybox.CreateFmt('%s: %s', [FileName, E.Message]);
   end;
-  Result := TRun.Create(Project).Execute;
+end;
+
+function Up: Integer;
+begin
+  Result := Supervise(LoadProject, False);
+end;
+
+function SupervisorMain: Integer;
+begin
+  Result := Supervise(LoadProject, True);
+end;
+
+procedure Relay(const Source: TIOStream; IsError: Boolean);
+begin
+  var Buffer: TBytes;
+  SetLength(Buffer, 4096);
+  while True do
+  begin
+    var Count := Source.Read(Buffer, 0, Length(Buffer));
+    if Count = 0 then
+      Exit;
+    if IsError then
+      TConsole.Error.WriteBuffer(Buffer, Count)
+    else
+      TConsole.Output.WriteBuffer(Buffer, Count);
+  end;
+end;
+
+function UpDetached: Integer;
+begin
+  Result := 0;
+  ComposeFiles;
+  var Key := ProjectKey(GetCurrentDir);
+  // The mark of an earlier time would look like success
+  var Lock := LockProject(Key);
+  CleanUp(Key);
+  Lock.Release;
+  // In pipes, and not in the streams of this process: whoever waits for their end would wait for the
+  // project
+  var Child := TCommand.CreateRole(SupervisorRole, [])
+      .NewProcessGroup
+      .Stdin(TStdio.Null)
+      .Stdout(TStdio.Pipe)
+      .Stderr(TStdio.Pipe)
+      .Spawn;
+  var Relays: TArray<ITask> := [
+    TTask.Detached(
+      procedure
+      begin
+        Relay(Child.Stdout, False);
+      end
+    ),
+    TTask.Detached(
+      procedure
+      begin
+        Relay(Child.Stderr, True);
+      end
+    )
+  ];
+  var Signals := TSignals.Watch([TSignal.sigInt, TSignal.sigTerm, TSignal.sigHup]);
+  while not TFile.Exists(ReadyFile(Key)) do
+  begin
+    var Cases: TArray<ISelectCase> := [Child.Exited, Signals.Receiving, TTask.After(20)];
+    case TTask.Select(Cases) of
+      0:
+      begin
+        TTask.WaitForAll(Relays);
+        Exit(ExitCodeOf(Child.Wait));
+      end;
+      1: Child.Terminate;
+    end;
+  end;
+  // What it has written before it was ready
+  Sleep(50);
+  for var Task in Relays do
+    Task.Cancel;
 end;
 
 procedure Down(WithVolumes: Boolean);
@@ -349,8 +217,182 @@ begin
     Running.Wait;
   end;
   CleanUp(Key);
+  RemoveProject(Key);
   if WithVolumes then
     RemoveVolumes(Key);
+end;
+
+{ What runs }
+
+// The status of the services, as they are and not as a killed supervisor has left them
+function CurrentStatus: TProjectStatus;
+begin
+  ComposeFiles;
+  var Key := ProjectKey(GetCurrentDir);
+  Result := ReadStatus(Key);
+  if ReadOwner(Key).IsAlive then
+    Exit;
+  for var I := 0 to High(Result.Services) do
+    if (Result.Services[I].State <> StateEnded) and
+        (Result.Services[I].State <> StateNotStarted) then
+      Result.Services[I].State := 'dead';
+end;
+
+procedure WriteTable(const Rows: TArray<TArray<string>>);
+begin
+  var Widths: TArray<Integer>;
+  SetLength(Widths, Length(Rows[0]));
+  for var Row in Rows do
+    for var I := 0 to High(Row) do
+      Widths[I] := Max(Widths[I], Length(Row[I]));
+  for var Row in Rows do
+  begin
+    var Line := '';
+    for var I := 0 to High(Row) do
+      Line := Line + Row[I].PadRight(Widths[I] + 3);
+    WriteLn(Line.TrimRight);
+  end;
+end;
+
+procedure ShowServices;
+begin
+  var Rows: TArray<TArray<string>> := [['SERVICE', 'IMAGE', 'STATUS', 'RESTARTS', 'PORTS']];
+  for var Service in CurrentStatus.Services do
+  begin
+    var Text := Service.State;
+    if Service.State = StateEnded then
+      Text := Format('%s (%d)', [Text, Service.ExitCode])
+    else if (Service.State = StateRunning) and (Service.Health <> '') then
+      Text := Format('%s (%s)', [Text, Service.Health]);
+    Rows := Rows +
+        [[Service.Name, Service.Image, Text, IntToStr(Service.Restarts), Service.Ports]];
+  end;
+  WriteTable(Rows);
+end;
+
+procedure CheckServices(const Names: TArray<string>; const Status: TProjectStatus);
+begin
+  for var Name in Names do
+  begin
+    var Found := Name = 'puybox';
+    for var Service in Status.Services do
+      Found := Found or (Service.Name = Name);
+    if not Found then
+      raise EPuybox.CreateFmt('no service %s has been started', [Name]);
+  end;
+end;
+
+procedure ShowLogs(const Services: TArray<string>; Tail: Integer; Follow: Boolean);
+begin
+  CheckServices(Services, CurrentStatus);
+  var Key := ProjectKey(GetCurrentDir);
+  ShowLog(
+    LogFile(Key),
+    Services,
+    Tail,
+    Follow,
+    function: Boolean
+    begin
+      Result := not ReadOwner(Key).IsAlive;
+    end
+  );
+end;
+
+function ExecIn(const Service: string; const Command: TArray<string>): Integer;
+begin
+  var Status := CurrentStatus;
+  CheckServices([Service], Status);
+  var Pid: Int64 := 0;
+  for var Item in Status.Services do
+    if (Item.Name = Service) and (Item.State = StateRunning) then
+      Pid := Item.Pid;
+  if Pid = 0 then
+    raise EPuybox.CreateFmt('%s is not running', [Service]);
+  try
+    var Child := EnterContainer(BundleDir(ProjectKey(GetCurrentDir), Service), Pid, Command)
+        .KillOnParentExit
+        .Spawn;
+    // Ctrl+C of the terminal reaches the command too, and that decides
+    var Signals := TSignals.Watch([
+      TSignal.sigInt,
+      TSignal.sigQuit,
+      TSignal.sigTerm,
+      TSignal.sigHup
+    ]);
+    while True do
+    begin
+      var Received := Signals.Receiving;
+      var Cases: TArray<ISelectCase> := [Child.Exited, Received];
+      if TTask.Select(Cases) = 0 then
+        Break;
+      if (Received.Value = TSignal.sigTerm) or (Received.Value = TSignal.sigHup) then
+        Child.Terminate;
+    end;
+    Result := ExitCodeOf(Child.Wait);
+  except
+    on E: ENoProgram do
+    begin
+      Note(E.Message);
+      Result := NotFound;
+    end;
+    on E: EInOutError do
+    begin
+      Note(Format('cannot run %s: %s', [Command[0], E.Message]));
+      Result := CannotRun;
+      if E.ErrorKind = TIOErrorKind.ekNotFound then
+        Result := NotFound;
+    end;
+  end;
+end;
+
+{ Images }
+
+function SizeText(Bytes: Int64): string;
+begin
+  if Bytes < 1000000 then
+    Result := Format('%d kB', [(Bytes + 999) div 1000])
+  else if Bytes < 1000000000 then
+    Result := Format('%.1f MB', [Bytes / 1000000])
+  else
+    Result := Format('%.2f GB', [Bytes / 1000000000]);
+end;
+
+procedure ShowImages;
+begin
+  var Rows: TArray<TArray<string>> := [['NAME', 'ID', 'CREATED', 'SIZE']];
+  // Images share their layers
+  var Known := TDictionary<string, Int64>.Create;
+  try
+    for var Item in TRegistry.Create(DataRoot).List do
+    begin
+      var Size: Int64 := 0;
+      for var Lower in Item.Image.Lowers do
+      begin
+        var Part: Int64;
+        if not Known.TryGetValue(Lower, Part) then
+        begin
+          Part := SizeOfTree(DataRoot + '/' + Lower);
+          Known.Add(Lower, Part);
+        end;
+        Size := Size + Part;
+      end;
+      var Name := Item.Name;
+      if Name = '' then
+        Name := '(unknown, pull it again)';
+      Rows := Rows +
+          [
+            [
+              Name,
+              Item.Image.IdText,
+              Item.Image.Created.Substring(0, 16).Replace('T', ' '),
+              SizeText(Size)
+            ]
+          ];
+    end;
+  finally
+    Known.Free;
+  end;
+  WriteTable(Rows);
 end;
 
 end.
