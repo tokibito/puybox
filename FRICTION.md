@@ -23,6 +23,7 @@ Puy 0.3.0 で `puybox` を書いていて見つけた不具合、不足してい
 | F-11 拡張属性 | 0.4.0 で見つけた |
 | F-12 YAML の値の行番号 | 0.4.0 で見つけた |
 | F-13 から F-17 | 0.4.0 で `build` を書いて見つけた |
+| F-18 から F-23 | 0.4.0 で `up -d`、`exec`、権限の制限を書いて見つけた |
 
 `pit` の FRICTION.md に書かれているものは、番号だけを引く(「pit F-03」など)。
 
@@ -95,6 +96,9 @@ begin
   WriteLn(Length(TNetworkInterface.All)); // E0700: undeclared identifier
 end.
 ```
+
+0.4.0 でも、`AF_NETLINK` のソケットを開けない(`Puy.Net.Sockets` は TCP、UDP、UNIX だけ)ので、netlink を自分で書いて `ip` を
+置き換えることもできない。Rust の拡張を使えば書けるはずだが、Object Pascal だけで書くという目的から外れるので見送った。
 
 ## F-06 書きにくさ・中: 標準ライブラリに説明がない
 
@@ -272,6 +276,59 @@ begin
 end.
 ```
 
+## F-18 不具合・高: `Capabilities` が、root 以外の利用者にも権限を持たせる
+
+`UserId` で root 以外にしても、`Capabilities` に渡したものが ambient に入り、有効なまま残る。Docker の同じ指定では、
+root 以外の利用者の有効な権限は空で、setuid のプログラムで得られる上限(bounding)だけが決まる。「残す」つもりで Docker の
+既定の一覧を渡すと、`USER app` のコンテナが `CAP_DAC_OVERRIDE` や `CAP_SETUID` を持ち、制限したつもりで広げることになる。
+
+```pascal
+program F18;
+uses Puy.Process;
+begin
+  // CapPrm、CapEff、CapAmb が 1 になる。Docker の --cap-drop ALL --cap-add CHOWN --user 65534 では 0
+  WriteLn(TCommand.Create('grep').Args(['-E', 'Cap(Prm|Eff|Bnd|Amb)', '/proc/self/status'])
+      .UserId(65534, 65534)
+      .Capabilities([TLinuxCapability.Chown])
+      .Output
+      .StdoutText);
+end.
+```
+
+説明の「Leaves the child only these capabilities」とは合っているので、仕様どおりかもしれない。その場合も、上限だけを決める
+方法(例えば、ambient に入れない指定)と、説明への注意書きが欲しい。
+迂回: root 以外には空の集合を渡す(`Limits.pas`)。`sudo` などが使えなくなる。
+
+## F-19 不足・中: 別のマウント名前空間で、自分自身を起動できない
+
+`CreateRole` と `EnterNamespaces([Mount])` を一緒に使うと、自分の実行ファイルを相手側のパスで探して「file not found」になる。
+`CreateRole` と `NewNamespaces` の組み合わせでは、実行ファイルを開いてから起動しているので動く。同じ方法でよいはず。
+普通の `Create` も、絶対パスでないと `EArgumentException` になる(説明に書いてある)。
+
+迂回: `/proc/PID/root` を開いて `PATH` を自分で調べる(`Launch.pas` の `FindProgram`、約 35 行)。
+
+## F-20 不足・中: seccomp を設定する API がない
+
+フィルターを組み立てる機能も、BPF のバイト列を渡す機能もない。`Exec` の直前に入れる必要があるので、外部コマンドでも
+代えられない(`TCommand` の設定として要る)。コンテナの隔離で、残っている一番大きな穴。
+
+## F-21 不足・中: 擬似端末(PTY)を作る API がない
+
+`docker run -it` や `docker exec -it` に当たるものを作れない。今の `exec` は、手元の端末をそのまま渡している。
+`Puy.Console` には raw モードと大きさの取得があるので、足りないのは PTY の作成と、`TStdio` として渡すことだけ。
+
+## F-22 不足・低: デーモンにする方法がない
+
+`setsid` に当たるものがなく、`NewProcessGroup` ではセッションが端末につながったままになる。
+迂回: SIGHUP を受け取って無視する。標準エラーの行き先も途中で変えられないので、書き込みの関数を差し替えた(`Base.pas` の
+`NoteTarget`)。
+
+## F-23 書きにくさ・低: ファイルの読み書きでもタスクが切り替わる
+
+`TFile.WriteAllText` と `RenameFile` の間に別のタスクが動き、同じ一時ファイルを取り合って失敗した。「タスクは待つところ
+でだけ切り替わる」という説明のとおりだが、ファイルの操作が「待つところ」に入ることは、`TFile` の説明からは分からない。
+変数だけを使うコードと同じつもりで書くと、まれにしか起きない不具合になる。`TMutex` で囲めば解決する。
+
 ## 使ってみて問題がなかったもの
 
 `pit` では使わなかった部分で、期待どおりに動いたもの。
@@ -298,3 +355,9 @@ end.
 - `CreateRole`: 名前空間の違う処理を同じプログラムの中に書ける。`COPY` もこれで動く
 - `TCommandLine.TryParse`: 属性だけで `build` のオプションとヘルプができた
 - `TFileLock`、`TRegEx`、`TDirectory.Move`
+
+`up -d`、`exec` などで加わったもの。
+
+- `EnterNamespaces`、`Capabilities`、`NoNewPrivileges`、`TMounts.Bind` の読み取り専用: 組み合わせて期待どおりに動いた
+- `TTask.WithTimeout` と `Output`: ヘルスチェックの時間切れで、子プロセスも止まる
+- `TRttiEnumerationType`: 列挙の名前から `cap_add` の名前を引けた

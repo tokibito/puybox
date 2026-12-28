@@ -372,9 +372,9 @@ begin
   else if UserName <> '' then
     for var Row in Groups do
       for var Member in Row[3].Split([',']) do
-        if Member = UserName then
+        if (Member = UserName) and (ReadId(Row[2]) <> Result.GroupId) then
           Result.ExtraGroups := Result.ExtraGroups + [ReadId(Row[2])];
-  // The first one too, as for Docker
+  // The main group too, as for Docker
   Result.ExtraGroups := [Result.GroupId] + Result.ExtraGroups;
 end;
 

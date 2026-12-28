@@ -7,6 +7,7 @@ interface
 uses
   Puy.Process,
   Puybox.Launch,
+  Puybox.Limits,
   Puybox.Network,
   Puybox.Registry;
 
@@ -19,6 +20,7 @@ type
     Environment: TArray<string>;
     Volumes: TArray<TVolumeMount>;
     MemoryLimit: Int64;
+    Rights: TRights;
     // The lines of /etc/hosts besides those of the container itself
     Hosts: string;
     Mode: TNetworkMode;
@@ -32,18 +34,23 @@ type
     FLaunch: TLaunch;
     FNetwork: TNetwork;
     FIndex: Integer;
+    FStopSignal: Integer;
     FProcess: TChildProcess;
   public
     Name: string;
     constructor Create(const Image: TImage; const Options: TContainerOptions);
     procedure Start(const Stdin, Stdout, Stderr: TStdio);
-    // Process is process 1 of the container
+    // Process is process 1 of the container. Sends the signal that the image wants for its end
     procedure Terminate;
     procedure Kill;
+    // A command in the running container
+    function Enter(const Args: TArray<string>): TCommand;
     property Process: TChildProcess read FProcess;
   end;
 
 function ExitCodeOf(const Status: TExitStatus): Integer;
+// `SIGQUIT`, `QUIT`, `3` or `SIGRTMIN+3`. SIGTERM when it is empty
+function SignalNumber(const Text: string): Integer;
 
 implementation
 
@@ -60,12 +67,71 @@ begin
     Result := Integer(Status.Code);
 end;
 
+function SignalNumber(const Text: string): Integer;
+const
+  Names: array[1..31] of string = (
+    'HUP',
+    'INT',
+    'QUIT',
+    'ILL',
+    'TRAP',
+    'ABRT',
+    'BUS',
+    'FPE',
+    'KILL',
+    'USR1',
+    'SEGV',
+    'USR2',
+    'PIPE',
+    'ALRM',
+    'TERM',
+    'STKFLT',
+    'CHLD',
+    'CONT',
+    'STOP',
+    'TSTP',
+    'TTIN',
+    'TTOU',
+    'URG',
+    'XCPU',
+    'XFSZ',
+    'VTALRM',
+    'PROF',
+    'WINCH',
+    'IO',
+    'PWR',
+    'SYS'
+  );
+  // Of the C libraries. The kernel starts at 32
+  RealTimeMin = 34;
+  Last = 64;
+begin
+  Result := 15;
+  if Text = '' then
+    Exit;
+  var Name := UpperCase(Text);
+  if Name.StartsWith('SIG') then
+    Name := Name.Substring(3);
+  Result := StrToIntDef(Name, 0);
+  for var I := Low(Names) to High(Names) do
+    if Names[I] = Name then
+      Result := I;
+  if Name = 'RTMIN' then
+    Result := RealTimeMin
+  else if Name.StartsWith('RTMIN+') then
+    Result := RealTimeMin + StrToIntDef(Name.Substring(6), Last);
+  if (Result < 1) or (Result > Last) then
+    raise EPuybox.CreateFmt('unknown signal: %s', [Text]);
+end;
+
 constructor TContainer.Create(const Image: TImage; const Options: TContainerOptions);
 begin
   inherited Create;
   Name := Options.Name;
   FNetwork := Options.Network;
   FIndex := Options.Index;
+  FStopSignal := SignalNumber(Image.StopSignal);
+  FLaunch.Rights := Options.Rights;
   FLaunch.HostName := Options.HostName;
   FLaunch.Volumes := Options.Volumes;
   FLaunch.User := Image.User;
@@ -107,7 +173,12 @@ end;
 
 procedure TContainer.Terminate;
 begin
-  FProcess.Terminate;
+  FProcess.SendSignal(FStopSignal);
+end;
+
+function TContainer.Enter(const Args: TArray<string>): TCommand;
+begin
+  Result := EnterContainer(FLaunch.Bundle.Directory, FProcess.Pid, Args);
 end;
 
 procedure TContainer.Kill;

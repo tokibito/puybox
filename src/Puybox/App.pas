@@ -17,6 +17,7 @@ uses
   Puybox.Copy,
   Puybox.Launch,
   Puybox.Layers,
+  Puybox.Limits,
   Puybox.Network,
   Puybox.Registry,
   System.SysUtils;
@@ -39,6 +40,78 @@ type
     [Positional, ArgName('DIRECTORY'), Help('The files for COPY')]
     Directory: string;
   end;
+
+const
+  Usage = '''
+    usage: puybox pull IMAGE
+           puybox images
+           puybox run [OPTION...] IMAGE [COMMAND [ARGUMENT...]]
+             --network bridge|host|none, --cap-add NAME, --cap-drop NAME
+           puybox build [-t NAME] [OPTION...] DIRECTORY   (build --help shows them)
+
+    for the compose file of this directory:
+           puybox up [-d]
+           puybox ps
+           puybox logs [-f] [--tail N] [SERVICE...]
+           puybox exec SERVICE COMMAND [ARGUMENT...]
+           puybox down [--volumes]
+    ''';
+
+type
+  // The arguments cannot be understood
+  EUsage = class(Exception);
+
+function RunCommand(const Args: TArray<string>): Integer;
+begin
+  var Mode := TNetworkMode.Bridge;
+  var Add: TArray<string> := nil;
+  var Drop: TArray<string> := nil;
+  var I := 0;
+  // The options of the command itself come after the image
+  while (I + 1 < Length(Args)) and Args[I].StartsWith('-') do
+  begin
+    if Args[I] = '--network' then
+      Mode := ParseNetworkMode(Args[I + 1])
+    else if Args[I] = '--cap-add' then
+      Add := Add + [Args[I + 1]]
+    else if Args[I] = '--cap-drop' then
+      Drop := Drop + [Args[I + 1]]
+    else
+      raise EUsage.CreateFmt('unknown option: %s', [Args[I]]);
+    I := I + 2;
+  end;
+  if (I >= Length(Args)) or Args[I].StartsWith('-') then
+    raise EUsage.Create('run needs an image');
+  var Rights := TRights.Default_;
+  Rights.Change(Add, Drop);
+  Result := RunOne(Args[I], Copy(Args, I + 1, Length(Args) - I - 1), Mode, Rights);
+end;
+
+procedure Logs(const Args: TArray<string>);
+begin
+  var Follow := False;
+  var Tail := -1;
+  var Services: TArray<string> := nil;
+  var I := 0;
+  while I < Length(Args) do
+  begin
+    if Args[I] = '-f' then
+      Follow := True
+    else if (Args[I] = '--tail') and (I + 1 < Length(Args)) then
+    begin
+      Inc(I);
+      Tail := StrToIntDef(Args[I], -1);
+      if Tail < 0 then
+        raise EUsage.CreateFmt('invalid number of lines: %s', [Args[I]]);
+    end
+    else if Args[I].StartsWith('-') then
+      raise EUsage.CreateFmt('unknown option: %s', [Args[I]])
+    else
+      Services := Services + [Args[I]];
+    Inc(I);
+  end;
+  ShowLogs(Services, Tail, Follow);
+end;
 
 procedure Build(const Args: TArray<string>);
 begin
@@ -92,31 +165,29 @@ begin
     Registry.Pull(Args[1]);
     UnpackImage(DataRoot, Registry, Registry.Get(Args[1]));
   end
-  else if (Name = 'run') and (Length(Args) >= 2) and not Args[1].StartsWith('-') then
-    Result := RunOne(Args[1], Copy(Args, 2, Length(Args) - 2), TNetworkMode.Bridge)
-  else if (Name = 'run') and (Length(Args) >= 4) and (Args[1] = '--network') then
-    Result := RunOne(Args[3], Copy(Args, 4, Length(Args) - 4), ParseNetworkMode(Args[2]))
+  else if Name = 'run' then
+    Result := RunCommand(Copy(Args, 1, Length(Args) - 1))
   else if Name = 'build' then
     Build(Copy(Args, 1, Length(Args) - 1))
   else if (Name = 'up') and (Length(Args) = 1) then
     Result := Up
+  else if (Name = 'up') and (Length(Args) = 2) and (Args[1] = '-d') then
+    Result := UpDetached
+  else if (Name = 'ps') and (Length(Args) = 1) then
+    ShowServices
+  else if Name = 'logs' then
+    Logs(Copy(Args, 1, Length(Args) - 1))
+  else if (Name = 'exec') and (Length(Args) >= 3) and not Args[1].StartsWith('-') then
+    Result := ExecIn(Args[1], Copy(Args, 2, Length(Args) - 2))
+  else if (Name = 'images') and (Length(Args) = 1) then
+    ShowImages
   else if (Name = 'down') and (Length(Args) = 1) then
     Down(False)
   else if (Name = 'down') and (Length(Args) = 2) and (Args[1] = '--volumes') then
     Down(True)
   else
   begin
-    WriteLn(ErrOutput, 'usage: puybox pull IMAGE');
-    WriteLn(
-      ErrOutput,
-      '       puybox run [--network bridge|host|none] IMAGE [COMMAND [ARGUMENT...]]'
-    );
-    WriteLn(
-      ErrOutput,
-      '       puybox build [-t NAME] [OPTION...] DIRECTORY   (build --help shows them)'
-    );
-    WriteLn(ErrOutput, '       puybox up');
-    WriteLn(ErrOutput, '       puybox down [--volumes]');
+    WriteLn(ErrOutput, Usage);
     Result := 2;
   end;
 end;
@@ -128,6 +199,8 @@ begin
       Result := RunInit(Args[0])
     else if TAppWorker.Role = CopyRole then
       Result := CopyMain(Args[0])
+    else if TAppWorker.Role = SupervisorRole then
+      Result := SupervisorMain
     else
       Result := Dispatch(Args);
   except
@@ -135,6 +208,12 @@ begin
     begin
       Note(E.Message);
       Result := E.ExitCode;
+    end;
+    on E: EUsage do
+    begin
+      Note(E.Message);
+      WriteLn(ErrOutput, Usage);
+      Result := 2;
     end;
     on E: Exception do
     begin

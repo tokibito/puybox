@@ -116,9 +116,14 @@ end;
 
 procedure TNetwork.Connect(Index: Integer; Pid: Int64);
 begin
+  var Link := BridgeName(FKey) + '-' + IntToStr(Index);
+  // The kernel may not have removed yet that of the container before a restart
+  for var Name in LinkNames do
+    if Name = Link then
+      DeleteLink(Link);
   ConnectContainer(
     BridgeName(FKey),
-    BridgeName(FKey) + '-' + IntToStr(Index),
+    Link,
     Pid,
     AddressOf_(Index) + '/24',
     FSubnet + '1'

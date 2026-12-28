@@ -23,6 +23,10 @@ function DataRoot: string;
 function EnvVar(const Name: string): string;
 procedure Note(const Text: string);
 
+var
+  // Where Note writes. The standard error when it is nil
+  NoteTarget: TProc<string>;
+
 // Never follows a symbolic link at the end of the path
 function PathKind(const Path: string): TPathKind;
 // `./a//b/` becomes `a/b`, and the root becomes ''. Raises for absolute paths and `..`
@@ -64,6 +68,11 @@ end;
 
 procedure Note(const Text: string);
 begin
+  if Assigned(NoteTarget) then
+  begin
+    NoteTarget(Text);
+    Exit;
+  end;
   WriteLn(ErrOutput, 'puybox: ', Text);
   Flush(ErrOutput);
 end;

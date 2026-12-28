@@ -8,11 +8,16 @@ interface
 
 uses
   Puy.Process,
+  Puybox.Base,
+  Puybox.Limits,
   Puybox.RootFs;
 
 const
   // What App looks for in TAppWorker.Role
   InitRole = 'init';
+  // The exit codes of a command that cannot start, as in a shell
+  CannotRun = 126;
+  NotFound = 127;
 
 type
   TVolumeMount = record
@@ -35,16 +40,23 @@ type
     Command: TArray<string>;
     // The contents of /etc/hosts and /etc/resolv.conf. No resolv.conf when it is empty
     Hosts, Resolv: string;
+    Rights: TRights;
     // Shares the network of the host
     HostNetwork: Boolean;
     // Waits for Proceed before the command
     WaitForNetwork: Boolean;
   end;
 
+  // The kind of an error that a shell reports with 126 or 127
+  ENoProgram = class(EPuybox);
+
 // The namespaces exist when this returns
 function SpawnContainer(const Launch: TLaunch; const Stdin, Stdout, Stderr: TStdio): TChildProcess;
 // Ends the waiting for the network
 procedure Proceed(const Launch: TLaunch);
+// A command in the container of the bundle, whose process 1 is Pid. It has the user, the environment
+// and the limits of the container. Raises ENoProgram when there is none with this name
+function EnterContainer(const Bundle: string; Pid: Int64; const Args: TArray<string>): TCommand;
 // The role. Only returns when the command cannot start, with the exit code
 function RunInit(const Bundle: string): Integer;
 
@@ -54,7 +66,6 @@ uses
   Puy.Containers,
   Puy.Json,
   Puy.Paths,
-  Puybox.Base,
   System.IOUtils,
   System.SysUtils;
 
@@ -75,7 +86,12 @@ end;
 
 function SpawnContainer(const Launch: TLaunch; const Stdin, Stdout, Stderr: TStdio): TChildProcess;
 begin
+  // A container that starts again waits again
+  if TFile.Exists(GoFile(Launch.Bundle.Directory)) then
+    TFile.Delete(GoFile(Launch.Bundle.Directory));
   // In a file and not in the arguments, which every user can read: the environment has passwords
+  if TFile.Exists(LaunchFile(Launch.Bundle.Directory)) then
+    TFile.Delete(LaunchFile(Launch.Bundle.Directory));
   var Target := TFile.CreateNew(
     LaunchFile(Launch.Bundle.Directory),
     [TFilePermission.fpOwnerRead, TFilePermission.fpOwnerWrite]
@@ -101,6 +117,130 @@ begin
       .NewProcessGroup
       .KillOnParentExit
       .Spawn;
+end;
+
+function UserFile(const Bundle: string): string;
+begin
+  Result := Bundle + '/user.json';
+end;
+
+function CommandOf(const Launch: TLaunch; const User: TUser; const Name: string): TCommand;
+begin
+  Result := TCommand.Create(Name)
+      .EnvClear
+      .Env('HOME', User.Home)
+      .Dir(Launch.WorkingDir)
+      .UserId(User.UserId, User.GroupId)
+      .Groups(User.ExtraGroups);
+  Launch.Rights.Apply(Result, User.UserId);
+  for var Item in Launch.Environment do
+  begin
+    var Equals := Item.IndexOf('=');
+    if Equals > 0 then
+      Result.Env(Item.Substring(0, Equals), Item.Substring(Equals + 1));
+  end;
+end;
+
+// Looks for the program as a shell in the container does. A program of another mount namespace needs
+// its full path (FRICTION.md F-19)
+function FindProgram(
+  const Launch: TLaunch;
+  const Root: TDirectoryScope;
+  const Name: string
+): string;
+begin
+  if Name.StartsWith('/') then
+    Exit(Name);
+  if Name.Contains('/') then
+    Exit(Launch.WorkingDir + '/' + Name);
+  var Path := '';
+  for var Item in Launch.Environment do
+    if Item.StartsWith('PATH=') then
+      Path := Item.Substring(5);
+  for var Directory in Path.Split([':']) do
+  begin
+    if Directory = '' then
+      Continue;
+    var Resolved := ResolveInRoot(Root, Directory + '/' + Name);
+    if Root.Exists(Resolved, False) then
+    begin
+      var Info := Root.GetInfo(Resolved, False);
+      if (Info.Kind = TFileKind.fkFile) and
+          (Info.Permissions *
+          [
+            TFilePermission.fpOwnerExecute,
+            TFilePermission.fpGroupExecute,
+            TFilePermission.fpOtherExecute
+          ] <> []) then
+        Exit(Directory + '/' + Name);
+    end;
+  end;
+  raise ENoProgram.CreateFmt('the container has no program %s', [Name]);
+end;
+
+// Until the command of the container has taken the place of puybox. Before that, process 1 still has
+// the files of the host
+procedure WaitForCommand(const Bundle: string; Pid: Int64);
+begin
+  for var I := 1 to 2000 do
+  begin
+    // The argument of the role
+    if not ReadText('/proc/' + IntToStr(Pid) + '/cmdline').Contains(Bundle) then
+      Exit;
+    Sleep(5);
+  end;
+  raise EPuybox.Create('the container does not start');
+end;
+
+function EnterContainer(const Bundle: string; Pid: Int64; const Args: TArray<string>): TCommand;
+begin
+  WaitForCommand(Bundle, Pid);
+  var Launch := TJson.Deserialize<TLaunch>(ReadText(LaunchFile(Bundle)));
+  var User := TJson.Deserialize<TUser>(ReadText(UserFile(Bundle)));
+  var Process := TProcesses.Open(Pid);
+  // The files as the container sees them now
+  var Root := TDirectoryScope.Create('/proc/' + IntToStr(Pid) + '/root', TScopeLinks.NoLinks);
+  var Name := FindProgram(Launch, Root, Args[0]);
+  Root.Close;
+  var Namespaces: TNamespaces := [
+    TNamespace.Mount,
+    TNamespace.Pid,
+    TNamespace.Uts,
+    TNamespace.Ipc
+  ];
+  if not Launch.HostNetwork then
+    Include(Namespaces, TNamespace.Network);
+  Result := CommandOf(Launch, User, Name)
+      .Args(Copy(Args, 1, Length(Args) - 1))
+      .EnterNamespaces(Process, Namespaces)
+      .Cgroup(Launch.CgroupDir);
+end;
+
+// Without these the root of the container could change the settings of the host
+procedure LimitProc(const Root: TDirectoryScope);
+begin
+  for var Name in HiddenFiles do
+    if Root.Exists('proc/' + Name, False) then
+      TMounts.Bind('/dev/null', Root, 'proc/' + Name, [TMountFlag.ReadOnly], False);
+  for var Name in HiddenDirectories do
+    if Root.Exists('proc/' + Name, False) then
+      TMounts.Mount(
+        'tmpfs',
+        'puybox',
+        Root,
+        'proc/' + Name,
+        ['size=0'],
+        [TMountFlag.ReadOnly, TMountFlag.NoSuid, TMountFlag.NoDev, TMountFlag.NoExec]
+      );
+  for var Name in ReadOnlyPaths do
+    if Root.Exists('proc/' + Name, False) then
+      TMounts.Bind(
+        Root.Path + '/proc/' + Name,
+        Root,
+        'proc/' + Name,
+        [TMountFlag.ReadOnly, TMountFlag.NoSuid, TMountFlag.NoDev, TMountFlag.NoExec],
+        False
+      );
 end;
 
 procedure MountDev(const Root: TDirectoryScope);
@@ -166,13 +306,11 @@ begin
     [],
     [TMountFlag.NoSuid, TMountFlag.NoDev, TMountFlag.NoExec]
   );
+  LimitProc(Root);
   MountDev(Root);
 end;
 
 function RunInit(const Bundle: string): Integer;
-const
-  CannotRun = 126;
-  NotFound = 127;
 begin
   var Launch := TJson.Deserialize<TLaunch>(ReadText(LaunchFile(Bundle)));
   TContainer.SetHostName(Launch.HostName);
@@ -181,25 +319,17 @@ begin
   var User: TUser;
   PrepareRoot(Launch, Root, User);
   Root.Close;
+  // For those who enter the container later
+  TFile.WriteAllText(UserFile(Bundle), TJson.Serialize<TUser>(User));
   // puybox kills this process when it fails
   if Launch.WaitForNetwork then
     while not TFile.Exists(GoFile(Bundle)) do
       Sleep(5);
   TContainer.SwitchRoot(Launch.Bundle.Merged);
 
-  var Command := TCommand.Create(Launch.Command[0])
-      .Args(Copy(Launch.Command, 1, Length(Launch.Command) - 1))
-      .EnvClear
-      .Env('HOME', User.Home)
-      .Dir(Launch.WorkingDir)
-      .UserId(User.UserId, User.GroupId)
-      .Groups(User.ExtraGroups);
-  for var Item in Launch.Environment do
-  begin
-    var Equals := Item.IndexOf('=');
-    if Equals > 0 then
-      Command.Env(Item.Substring(0, Equals), Item.Substring(Equals + 1));
-  end;
+  var Command := CommandOf(Launch, User, Launch.Command[0]).Args(
+    Copy(Launch.Command, 1, Length(Launch.Command) - 1)
+  );
   Result := CannotRun;
   try
     Command.Exec;

@@ -5,6 +5,7 @@ unit Puybox.Runtime;
 //
 //   ROOT/containers/KEY/SERVICE/   the writable layer        CGROUP2/puybox/KEY/SERVICE
 //   ROOT/volumes/KEY/NAME/         the named volumes         bridge puyboxKEY, links puyboxKEY-N
+//   ROOT/projects/KEY/             the log and the status
 //   /run/puybox/KEY/state.json     who runs it               nftables table ip puybox_KEY
 //
 // `puybox run` and `puybox build` are projects too, with a key made of their process. Its hash takes
@@ -33,11 +34,14 @@ function ShortKey(const Key: string): string;
 function ContainersDir(const Key: string): string;
 function BundleDir(const Key, Name: string): string;
 function VolumesDir(const Key: string): string;
+function ProjectDir(const Key: string): string;
 function BridgeName(const Key: string): string;
 function TableName(const Key: string): string;
 
 // Held while the network of the host is changed
 function LockNetwork: TFileLock;
+// Held as long as the project runs. Raises when it runs already
+function LockProject(const Key: string): TFileLock;
 procedure WriteState(const Key, Directory, Subnet: string);
 // Pid is 0 when there is no state
 function ReadOwner(const Key: string): TOwner;
@@ -52,6 +56,8 @@ procedure EnableIpForward;
 // Kills what still runs and removes everything but the named volumes and the images
 procedure CleanUp(const Key: string);
 procedure RemoveVolumes(const Key: string);
+// The log and the status, which stay when a detached project ends
+procedure RemoveProject(const Key: string);
 // The same for each `puybox run` and `puybox build` that was killed
 procedure CleanUpDeadRuns;
 function RunKey(const Owner: TOwner): string;
@@ -129,6 +135,11 @@ begin
   Result := DataRoot + '/volumes/' + Key;
 end;
 
+function ProjectDir(const Key: string): string;
+begin
+  Result := DataRoot + '/projects/' + Key;
+end;
+
 function BridgeName(const Key: string): string;
 begin
   Result := 'puybox' + ShortKey(Key);
@@ -158,6 +169,15 @@ begin
   var State := TJSONValue.Parse(ReadText(FileName));
   Result.Pid := State.GetValue<Int64>('pid');
   Result.Started := State.GetValue<string>('started');
+end;
+
+function LockProject(const Key: string): TFileLock;
+begin
+  // Only the lock tells two that start at the same moment apart; the state also knows one that runs
+  // with another PUYBOX_ROOT
+  TDirectory.CreateDirectory(DataRoot + '/locks');
+  if not TFileLock.TryAcquire(DataRoot + '/locks/' + Key, Result) or ReadOwner(Key).IsAlive then
+    raise EPuybox.Create('this project is already running');
 end;
 
 { Cgroups }
@@ -281,6 +301,11 @@ end;
 procedure RemoveVolumes(const Key: string);
 begin
   RemoveBelowData(VolumesDir(Key));
+end;
+
+procedure RemoveProject(const Key: string);
+begin
+  RemoveBelowData(ProjectDir(Key));
 end;
 
 function RunKey(const Owner: TOwner): string;

@@ -279,8 +279,8 @@ begin
     Assert((Done.Status.Code = 1) and Done.StderrText.Contains(Message), Done.StderrText);
   end;
   Refuse('compose.json: line 1');
-  TFile.WriteAllText(Work.Path + '/compose.yml', 'services:'#10'  s: {image: i, restart: no}');
-  Refuse('compose.yml: line 2: services.s.restart is not supported');
+  TFile.WriteAllText(Work.Path + '/compose.yml', 'services:'#10'  s: {image: i, tty: no}');
+  Refuse('compose.yml: line 2: services.s.tty is not supported');
   Refuse('using compose.yml of compose.yml, compose.json');
   TFile.WriteAllText(Work.Path + '/compose.yaml', 'a: [');
   Refuse('compose.yaml: line 1');

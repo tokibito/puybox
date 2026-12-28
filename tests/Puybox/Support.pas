@@ -65,6 +65,9 @@ function MakeProject(const Text: string; const FileName: string = 'compose.json'
 // Runs the check until it gives True, for 40 seconds
 procedure Eventually(const What: string; const Check: TFunc<Boolean>);
 procedure Down(const Work: TWorkDir);
+// The `puybox up` that runs the project
+function ReadOwnerProcess(const Key: string): TProcess;
+function BytesOfLength(Count: Integer): TBytes;
 function RunTool(const Script: string; const Args: array of string): string;
 function GZip(const Bytes: TBytes): TBytes;
 
@@ -74,6 +77,7 @@ uses
   Puy.Net.Sockets,
   Puy.Paths,
   Puybox.Registry,
+  Puybox.Runtime,
   System.Classes,
   System.IOUtils,
   System.ZLib;
@@ -143,6 +147,17 @@ procedure Down(const Work: TWorkDir);
 begin
   var Done := Puybox(['down', '--volumes'], Work.Path).Output(False);
   Assert(Done.Status.Success, Done.StderrText);
+end;
+
+function ReadOwnerProcess(const Key: string): TProcess;
+begin
+  Assert(ReadOwner(Key).Find(Result), 'no `puybox up` runs');
+end;
+
+function BytesOfLength(Count: Integer): TBytes;
+begin
+  Result := nil;
+  SetLength(Result, Count);
 end;
 
 { TTarBuilder }
@@ -225,6 +240,9 @@ end;
 
 destructor TWorkDir.Destroy;
 begin
+  // What a failed test has left in the background
+  if ReadOwner(ProjectKey(Path)).IsAlive then
+    Puybox(['down', '--volumes'], Path).Output(False);
   TDirectoryScope.Create('/tmp').DeleteTree(TPath.GetFileName(Path));
   inherited Destroy;
 end;

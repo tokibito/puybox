@@ -6,6 +6,7 @@ unit Puybox.Registry;
 interface
 
 uses
+  Puybox.Health,
   System.JSON,
   System.SysUtils;
 
@@ -26,10 +27,23 @@ type
     DiffIds: TArray<string>;
     Entrypoint, Cmd, Env: TArray<string>;
     User, WorkingDir: string;
+    // Empty for SIGTERM
+    StopSignal: string;
+    Health: THealthcheck;
+    // As in the configuration: 2026-12-28T12:34:56Z
+    Created: string;
     // What `puybox build` has put over the layers, the topmost last: names below ROOT/layers
     Overlays: TArray<string>;
     // The directories of the root file system below ROOT, the topmost first
     function Lowers: TArray<string>;
+    // Short, for people. It tells a built image from the one it is based on
+    function IdText: string;
+  end;
+
+  TNamedImage = record
+    // Empty when an older version of puybox has pulled it
+    Name: string;
+    Image: TImage;
   end;
 
   TRegistry = class(TRefObject)
@@ -41,6 +55,8 @@ type
     procedure Download(const Path, Accept, FileName: string);
     function RefFile(const Reference: TReference): string;
     procedure FetchBlob(const Reference: TReference; const Digest: string);
+    procedure WriteRef(const Reference: TReference; const Value: string);
+    function ReadRef(const Ref: string): TImage;
     function FetchManifest(const Reference: TReference; const Tag: string): string;
   public
     constructor Create(const Root: string; const Server: string = 'https://registry-1.docker.io');
@@ -51,6 +67,8 @@ type
     function BlobFile(const Digest: string): string;
     // Gives a built image a name
     procedure Tag(const Name: string; const Image: TImage);
+    // All images that have a name, in the order of the names
+    function List: TArray<TNamedImage>;
   end;
 
 // The name of this computer's CPU in an image index
@@ -152,6 +170,13 @@ begin
   for var Overlay in Overlays do
     Result := ['layers/' + Overlay] + Result;
   Result := Result + ['images/' + Id];
+end;
+
+function TImage.IdText: string;
+begin
+  Result := Id.Substring(0, 12);
+  if Overlays <> nil then
+    Result := Sha256(TJson.Serialize<TImage>(Self)).Substring(0, 12);
 end;
 
 { TRegistry }
@@ -293,7 +318,7 @@ begin
   FetchBlob(Reference, Manifest.GetValue<string>('config.digest'));
   for var Layer in Manifest.GetValue<TJSONArray>('layers') do
     FetchBlob(Reference, Layer.GetValue<string>('digest'));
-  WriteTextAtomic(RefFile(Reference), Digest);
+  WriteRef(Reference, Digest);
 end;
 
 function StringsOf(const Value: TJSONValue): TArray<string>;
@@ -312,12 +337,49 @@ begin
     Result := Found.Value;
 end;
 
+// The configuration counts in nanoseconds
+function MillisecondsAt(const Config: TJSONValue; const Name: string): Int64;
+begin
+  Result := StrToInt64Def(TextAt(Config, 'config.Healthcheck.' + Name), 0) div 1000000;
+end;
+
+procedure TRegistry.WriteRef(const Reference: TReference; const Value: string);
+begin
+  WriteTextAtomic(RefFile(Reference), Value + #10 + Reference.ToString);
+end;
+
+function TRegistry.List: TArray<TNamedImage>;
+begin
+  Result := nil;
+  if not TDirectory.Exists(FRoot + '/refs') then
+    Exit;
+  for var FileName in TDirectory.GetFiles(FRoot + '/refs') do
+  begin
+    if FileName.EndsWith('.new') then
+      Continue;
+    var Lines := ReadText(FileName).Split([#10]);
+    var Item := Default(TNamedImage);
+    if Length(Lines) > 1 then
+      Item.Name := Lines[1];
+    Item.Image := ReadRef(Lines[0]);
+    // Goes to its place at once
+    var At := 0;
+    while (At < Length(Result)) and (Result[At].Name <= Item.Name) do
+      Inc(At);
+    Result := Copy(Result, 0, At) + [Item] + Copy(Result, At, Length(Result) - At);
+  end;
+end;
+
 function TRegistry.Get(const Name: string): TImage;
 begin
   var Reference := TReference.Parse(Name);
   if not TFile.Exists(RefFile(Reference)) then
     Pull(Name);
-  var Ref := ReadText(RefFile(Reference));
+  Result := ReadRef(ReadText(RefFile(Reference)).Split([#10])[0]);
+end;
+
+function TRegistry.ReadRef(const Ref: string): TImage;
+begin
   // Not the digest of a manifest, but an image of `puybox build`
   if Ref.StartsWith('{') then
     Exit(TJson.Deserialize<TImage>(Ref));
@@ -332,15 +394,23 @@ begin
   end;
   var Config := TJSONValue.Parse(ReadText(BlobFile(ConfigDigest)));
   if TextAt(Config, 'architecture') <> Architecture then
-    raise EPuybox.CreateFmt('%s is not for linux/%s', [Name, Architecture]);
+    raise EPuybox.CreateFmt('the image is not for linux/%s', [Architecture]);
   Result.DiffIds := StringsOf(Config.FindValue('rootfs.diff_ids'));
   if Length(Result.DiffIds) <> Length(Result.Layers) then
-    raise EPuybox.CreateFmt('%s: the layers do not match the configuration', [Name]);
+    raise EPuybox.CreateFmt('%s: the layers do not match the configuration', [ConfigDigest]);
   Result.Entrypoint := StringsOf(Config.FindValue('config.Entrypoint'));
   Result.Cmd := StringsOf(Config.FindValue('config.Cmd'));
   Result.Env := StringsOf(Config.FindValue('config.Env'));
   Result.User := TextAt(Config, 'config.User');
   Result.WorkingDir := TextAt(Config, 'config.WorkingDir');
+  Result.StopSignal := TextAt(Config, 'config.StopSignal');
+  Result.Created := TextAt(Config, 'created');
+  Result.Health.Test := StringsOf(Config.FindValue('config.Healthcheck.Test'));
+  Result.Health.Interval := MillisecondsAt(Config, 'Interval');
+  Result.Health.Timeout := MillisecondsAt(Config, 'Timeout');
+  Result.Health.StartPeriod := MillisecondsAt(Config, 'StartPeriod');
+  Result.Health.StartInterval := MillisecondsAt(Config, 'StartInterval');
+  Result.Health.Retries := StrToIntDef(TextAt(Config, 'config.Healthcheck.Retries'), 0);
 end;
 
 procedure TRegistry.Tag(const Name: string; const Image: TImage);
@@ -349,7 +419,7 @@ begin
   if Reference.Tag.StartsWith('sha256:') then
     raise EPuybox.CreateFmt('a digest cannot be the name of a built image: %s', [Name]);
   TDirectory.CreateDirectory(FRoot + '/refs');
-  WriteTextAtomic(RefFile(Reference), TJson.Serialize<TImage>(Image));
+  WriteRef(Reference, TJson.Serialize<TImage>(Image));
 end;
 
 end.

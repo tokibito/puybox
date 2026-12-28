@@ -6,6 +6,8 @@ unit Puybox.Model;
 interface
 
 uses
+  Puybox.Health,
+  Puybox.Limits,
   Puybox.Network,
   Puybox.Tree,
   System.SysUtils;
@@ -33,6 +35,24 @@ type
     Network: TNetworkMode;
   end;
 
+  TCondition = (Started, Healthy, Completed);
+
+  TDependency = record
+    Service: string;
+    Condition: TCondition;
+  end;
+
+  TRestart = record
+    // When the exit code is 0 too
+    Always: Boolean;
+    OnFailure: Boolean;
+    // Of the restarts, 0 for no limit
+    Limit: Integer;
+    class function Parse(const Text: string): TRestart; static;
+    // Count is the number of the restarts so far
+    function IsDue(ExitCode, Count: Integer): Boolean;
+  end;
+
   TService = record
     Name: string;
     // Empty for one that is only built
@@ -46,7 +66,10 @@ type
     Environment: TArray<string>;
     Volumes: TArray<TVolumeUse>;
     Ports: TArray<TPort>;
-    DependsOn: TArray<string>;
+    DependsOn: TArray<TDependency>;
+    Health: THealthcheck;
+    Restart: TRestart;
+    Rights: TRights;
     // In bytes, 0 for no limit
     MemoryLimit: Int64;
   end;
@@ -238,6 +261,121 @@ begin
     Result := Result + [Node.Keys[I] + '=' + TextOf(Node.Items[I], Path + '.' + Node.Keys[I])];
 end;
 
+class function TRestart.Parse(const Text: string): TRestart;
+begin
+  Result := Default(TRestart);
+  var Parts := Text.Split([':']);
+  // YAML reads `no` without quotes as false in its older version
+  if (Text = 'always') or (Text = 'unless-stopped') then
+    Result.Always := True
+  else if (Parts[0] = 'on-failure') and (Length(Parts) <= 2) then
+  begin
+    Result.OnFailure := True;
+    if Length(Parts) = 2 then
+    begin
+      Result.Limit := StrToIntDef(Parts[1], 0);
+      if Result.Limit < 1 then
+        raise EPuybox.CreateFmt('invalid number of restarts: %s', [Text]);
+    end;
+  end
+  else if (Text <> 'no') and not SameText(Text, 'false') then
+    raise EPuybox.CreateFmt(
+      'restart must be no, always, on-failure[:N] or unless-stopped: %s',
+      [Text]
+    );
+end;
+
+function TRestart.IsDue(ExitCode, Count: Integer): Boolean;
+begin
+  Result := Always or (OnFailure and (ExitCode <> 0) and ((Limit = 0) or (Count < Limit)));
+end;
+
+function ReadDependencies(const Node: TNode; const Path: string): TArray<TDependency>;
+begin
+  Result := nil;
+  if Node.Kind = TNodeKind.List then
+  begin
+    for var Name in StringsOf(Node, Path) do
+    begin
+      var Item := Default(TDependency);
+      Item.Service := Name;
+      Result := Result + [Item];
+    end;
+    Exit;
+  end;
+  Expect(Node, TNodeKind.Map, Path);
+  for var I := 0 to High(Node.Items) do
+  begin
+    var Item := Default(TDependency);
+    Item.Service := Node.Keys[I];
+    var ItemPath := Path + '.' + Item.Service;
+    Expect(Node.Items[I], TNodeKind.Map, ItemPath);
+    for var J := 0 to High(Node.Items[I].Items) do
+    begin
+      var Value := Node.Items[I].Items[J];
+      if Node.Items[I].Keys[J] <> 'condition' then
+        Fail(Value, '%s.%s is not supported', [ItemPath, Node.Items[I].Keys[J]]);
+      var Text := TextOf(Value, ItemPath + '.condition');
+      if Text = 'service_started' then
+        Item.Condition := TCondition.Started
+      else if Text = 'service_healthy' then
+        Item.Condition := TCondition.Healthy
+      else if Text = 'service_completed_successfully' then
+        Item.Condition := TCondition.Completed
+      else
+        Fail(Value, '%s: unknown condition %s', [ItemPath, Text]);
+    end;
+    Result := Result + [Item];
+  end;
+end;
+
+function ReadHealthcheck(const Node: TNode; const Path: string): THealthcheck;
+begin
+  Result := Default(THealthcheck);
+  Expect(Node, TNodeKind.Map, Path);
+  for var I := 0 to High(Node.Items) do
+  begin
+    var Key := Node.Keys[I];
+    var Value := Node.Items[I];
+    var ItemPath := Path + '.' + Key;
+    if Key = 'test' then
+    begin
+      if Value.Kind = TNodeKind.Scalar then
+        Result.Test := ['CMD-SHELL', Value.Text]
+      else
+        Result.Test := StringsOf(Value, ItemPath);
+      var Good := Result.Test <> nil;
+      if Good then
+        Good := (Result.Test[0] = 'NONE') or
+            ((Length(Result.Test) > 1) and
+            ((Result.Test[0] = 'CMD') or (Result.Test[0] = 'CMD-SHELL')));
+      if not Good then
+        Fail(Value, '%s must start with CMD, CMD-SHELL or NONE', [ItemPath]);
+    end
+    else if Key = 'interval' then
+      Result.Interval := ParseDuration(TextOf(Value, ItemPath))
+    else if Key = 'timeout' then
+      Result.Timeout := ParseDuration(TextOf(Value, ItemPath))
+    else if Key = 'start_period' then
+      Result.StartPeriod := ParseDuration(TextOf(Value, ItemPath))
+    else if Key = 'start_interval' then
+      Result.StartInterval := ParseDuration(TextOf(Value, ItemPath))
+    else if Key = 'retries' then
+    begin
+      Result.Retries := StrToIntDef(TextOf(Value, ItemPath), 0);
+      if Result.Retries < 1 then
+        Fail(Value, '%s must be a number from 1 on', [ItemPath]);
+    end
+    else if Key = 'disable' then
+    begin
+      if SameText(TextOf(Value, ItemPath), 'true') then
+        Result.Test := ['NONE'];
+    end
+    else
+      Fail(Value, '%s is not supported', [ItemPath]);
+  end;
+end;
+
 function ReadBuild(const Node: TNode; const Path: string): TBuild;
 begin
   Result := Default(TBuild);
@@ -318,6 +456,9 @@ function ReadService(
 begin
   Result := Default(TService);
   Result.Name := Name;
+  Result.Rights := TRights.Default_;
+  var Add: TArray<string> := nil;
+  var Drop: TArray<string> := nil;
   var Path := 'services.' + Name;
   Expect(Node, TNodeKind.Map, Path);
   for var I := 0 to High(Node.Items) do
@@ -356,7 +497,21 @@ begin
           Result.Ports := Result.Ports + [ReadPort(Item, ItemPath)];
       end
       else if Key = 'depends_on' then
-        Result.DependsOn := StringsOf(Value, ItemPath)
+        Result.DependsOn := ReadDependencies(Value, ItemPath)
+      else if Key = 'healthcheck' then
+        Result.Health := ReadHealthcheck(Value, ItemPath)
+      else if Key = 'restart' then
+        Result.Restart := TRestart.Parse(TextOf(Value, ItemPath))
+      else if Key = 'cap_add' then
+        Add := StringsOf(Value, ItemPath)
+      else if Key = 'cap_drop' then
+        Drop := StringsOf(Value, ItemPath)
+      else if Key = 'security_opt' then
+        for var Option in StringsOf(Value, ItemPath) do
+          if (Option = 'no-new-privileges') or (Option = 'no-new-privileges:true') then
+            Result.Rights.NoNewPrivileges := True
+          else
+            raise EPuybox.CreateFmt('%s: %s is not supported', [ItemPath, Option])
       else if Key = 'mem_limit' then
         Result.MemoryLimit := ParseSize(TextOf(Value, ItemPath))
       else
@@ -369,6 +524,12 @@ begin
         Fail(Value, '%s', [E.Message]);
       end;
     end;
+  end;
+  try
+    Result.Rights.Change(Add, Drop);
+  except
+    on E: EPuybox do
+      Fail(Node, '%s: %s', [Path, E.Message]);
   end;
   if (Result.Image = '') and not Result.HasBuild then
     Fail(Node, '%s has no image and no build', [Path]);
@@ -390,10 +551,10 @@ begin
       begin
         var Index := -1;
         for var J := 0 to High(Services) do
-          if Services[J].Name = Needed then
+          if Services[J].Name = Needed.Service then
             Index := J;
         if Index < 0 then
-          Fail(Node, '%s depends on %s, which does not exist', [Services[I].Name, Needed]);
+          Fail(Node, '%s depends on %s, which does not exist', [Services[I].Name, Needed.Service]);
         Ready := Ready and Placed[Index];
       end;
       if Ready then
