@@ -9,11 +9,16 @@ unit Puybox.Runtime;
 
 interface
 
+uses
+  Puy.Process;
+
 type
   TOwner = record
     Pid: Int64;
-    // The start time of the process: another process with the same number has another one
+    // From the start of the process: another process with the same number has another one
     Started: string;
+    // False when it has ended
+    function Find(out Process: TProcess): Boolean;
     function IsAlive: Boolean;
     class function Current: TOwner; static;
   end;
@@ -56,33 +61,29 @@ const
   ForwardFile = '/proc/sys/net/ipv4/ip_forward';
   SavedForward = RunRoot + '/ip_forward';
 
-function StartTime(Pid: Int64): string;
+// StartId in a form that can be a part of a file name
+function StartOf(const Process: TProcess): string;
 begin
-  Result := '';
-  var Path := '/proc/' + IntToStr(Pid) + '/stat';
-  try
-    var Text := ReadText(Path);
-    // The name in the parentheses can have spaces: count from its end. Field 3 is the first one
-    var Fields := Text.Substring(Text.LastIndexOf(')') + 2).Split([' ']);
-    // A zombie does not run any more
-    if (Fields[0] <> 'Z') and (Fields[0] <> 'X') then
-      Result := Fields[22 - 3];
-  except
-    on E: EInOutError do
-      Result := '';
-  end;
+  Result := Sha256(Process.StartId).Substring(0, 12);
+end;
+
+function TOwner.Find(out Process: TProcess): Boolean;
+begin
+  Result := (Pid > 0) and TProcesses.TryOpen(Pid, Process) and Process.IsRunning and
+      (StartOf(Process) = Started);
 end;
 
 function TOwner.IsAlive: Boolean;
 begin
-  Result := (Pid > 0) and (Started <> '') and (StartTime(Pid) = Started);
+  var Process: TProcess;
+  Result := Find(Process);
 end;
 
 class function TOwner.Current: TOwner;
 begin
   Result := Default(TOwner);
   Result.Pid := GetProcessId;
-  Result.Started := StartTime(Result.Pid);
+  Result.Started := StartOf(TProcesses.Open(Result.Pid));
 end;
 
 function ProjectKey(const Directory: string): string;
@@ -193,7 +194,7 @@ begin
   if not TFile.Exists(SavedForward) then
     WriteTextAtomic(SavedForward, Value);
   if Value <> '1' then
-    SetIpForward('1');
+    TFile.WriteAllText(ForwardFile, '1');
 end;
 
 procedure RestoreIpForward;
@@ -204,7 +205,7 @@ begin
   begin
     var Value := ReadText(SavedForward);
     if ReadText(ForwardFile).Trim <> Value then
-      SetIpForward(Value);
+      TFile.WriteAllText(ForwardFile, Value);
     TFile.Delete(SavedForward);
   end;
   TDirectory.Delete(RunRoot);
@@ -223,11 +224,16 @@ end;
 procedure CleanUp(const Key: string);
 begin
   RemoveCgroups(Key);
+  var Links: TArray<string> := nil;
   for var Name in LinkNames do
     if Name.StartsWith(BridgeName(Key) + '-') or (Name = BridgeName(Key)) then
-      DeleteLink(Name);
-  if HasTable(TableName(Key)) then
-    DeleteTable(TableName(Key));
+      Links := Links + [Name];
+  // The bridge comes before the table and goes after it: without a link there is no table, and
+  // `puybox run` needs no nft
+  if Links <> nil then
+    DeleteNat(TableName(Key));
+  for var Name in Links do
+    DeleteLink(Name);
   // The mounts of the containers were in their own namespaces, and went with them
   RemoveBelowData(ContainersDir(Key));
   if TDirectory.Exists(RunRoot + '/' + Key) then

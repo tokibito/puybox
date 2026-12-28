@@ -13,6 +13,7 @@ uses
   Puy.Net.Sockets,
   Puy.Process,
   Puy.Signals,
+  Puy.Tasks,
   Puy.Testing,
   Puybox.Base,
   Puybox.Host,
@@ -27,19 +28,21 @@ begin
   var Folder := 'linux-x64';
   if Architecture = 'arm64' then
     Folder := 'linux-arm64';
-  Result := TCommand.Create(TPath.GetFullPath('dist/' + Folder + '/puybox')).Args(Args).Dir(
-    Directory
-  );
+  Result := TCommand.Create(TPath.GetFullPath('dist/' + Folder + '/puybox'))
+      .Args(Args)
+      .Dir(
+        Directory
+      );
 end;
 
 // Everything puybox changes on the computer, as text
 function Snapshot: string;
 begin
   Result := RunTool(
-    'mkdir -p /var/lib/puybox/blobs /var/lib/puybox/images /var/lib/puybox/refs; ' +
+    'mkdir -p /var/lib/puybox/blobs /var/lib/puybox/images /var/lib/puybox/refs /var/lib/puybox/locks; ' +
         'findmnt --raw --noheadings; ip -o link | sed "s/ qdisc.*//"; ip route; nft --stateless list ruleset; ' +
         'find /sys/fs/cgroup -type d -name "puybox*"; cat /proc/sys/net/ipv4/ip_forward; ' +
-        'ls -d /run/puybox* 2>&1 || true; ls /var/lib/puybox; ps -e -o args= | grep "^unshar[e]" || true',
+        'ls -d /run/puybox* 2>&1 || true; ls /var/lib/puybox; ps -e -o args= | grep "/linux-[^ ]*/puybo[x] " || true',
     []
   );
 end;
@@ -87,17 +90,33 @@ end;
 function StartUp(const Work: TWorkDir): TChildProcess;
 begin
   // A file, because a pipe nobody reads fills up
-  Result := Puybox(['up'], Work.Path).Stdout(TStdio.FromFile(Work.Path + '/log')).Stderr(
-    TStdio.Null
-  ).Spawn;
+  Result := Puybox(['up'], Work.Path)
+      .Stdout(TStdio.FromFile(Work.Path + '/log'))
+      .Stderr(
+        TStdio.Null
+      )
+      .Spawn;
 end;
 
 function InService(const Work: TWorkDir; const Service, Script: string): string;
 begin
-  Result := RunTool(
-    'p=$(head -n 1 "/sys/fs/cgroup/puybox/$1/$2/cgroup.procs"); nsenter -t "$p" -a sh -c "$3"',
-    [ProjectKey(Work.Path), Service, Script]
+  var Processes := TFile.ReadAllLines(
+    '/sys/fs/cgroup/puybox/' + ProjectKey(Work.Path) + '/' + Service + '/cgroup.procs'
   );
+  Result := TCommand.Create('/bin/sh')
+      .Args(['-c', Script])
+      .EnterNamespaces(
+        TProcesses.Open(StrToInt64(Processes[0])),
+        [
+          TNamespace.Mount,
+          TNamespace.Pid,
+          TNamespace.Uts,
+          TNamespace.Ipc,
+          TNamespace.Network
+        ]
+      )
+      .Output
+      .StdoutText;
 end;
 
 procedure Down(const Work: TWorkDir);
@@ -116,22 +135,21 @@ begin
   Assert(Done.StderrText.Contains('err'));
   Assert(Puybox(['run', 'alpine', 'true']).Output(False).Status.Success);
   Assert(Puybox(['run', 'alpine', 'nothing-like-this']).Output(False).Status.Code = 127);
+  Assert(Puybox(['run', 'alpine', '/etc/passwd']).Output(False).Status.Code = 126);
   CheckSame(Before);
 end;
 
 [Test]
 procedure RunIsInItsOwnNamespaces;
 begin
-  var Text := Puybox(
-    [
-      'run',
-      'alpine',
-      'sh',
-      '-c',
-      'echo $$; hostname; ls /sys/class/net /proc/self/task | wc -l; ls /; ' +
-          'cat /proc/mounts; echo x > /dev/null; echo changed > /etc/alpine-release; ls -d /proc/1/root/run'
-    ]
-  ).Output.StdoutText;
+  var Text := Puybox([
+    'run',
+    'alpine',
+    'sh',
+    '-c',
+    'echo $$; hostname; ls /sys/class/net /proc/self/task | wc -l; ls /; ' +
+        'cat /proc/mounts; echo x > /dev/null; echo changed > /etc/alpine-release; ls -d /proc/1/root/run'
+  ]).Output.StdoutText;
   Assert(Text.StartsWith('1'#10'puybox'#10), Text);
   // Nothing of the host is mounted, not even hidden behind the root
   Assert(
@@ -195,9 +213,11 @@ end;
 procedure RunCleansUpAfterAKilledOne;
 begin
   var Before := Snapshot;
-  var Child := Puybox(['run', 'alpine', 'sh', '-c', 'echo ready; sleep 1000']).Stdout(
-    TStdio.Pipe
-  ).Spawn;
+  var Child := Puybox(['run', 'alpine', 'sh', '-c', 'echo ready; sleep 1000'])
+      .Stdout(
+        TStdio.Pipe
+      )
+      .Spawn;
   var Buffer: TBytes;
   SetLength(Buffer, 100);
   Child.Stdout.Read(Buffer, 0, 100);
@@ -300,6 +320,44 @@ begin
   );
   Done := Puybox(['up'], Work.Path).Output(False);
   Assert(Done.Status.Success and Done.StdoutText.Contains('s | 8000000'), Done.StdoutText);
+  CheckSame(Before);
+end;
+
+[Test]
+procedure OnlyOneUpAtATime;
+begin
+  var Before := Snapshot;
+  var Work := MakeProject(
+    '{"services": {"s": {"image": "alpine", "command": ["sh", "-c", ' +
+        '"trap \"exit 0\" TERM; echo ready; while true; do sleep 0.1; done"]}}}'
+  );
+  // Both at the same moment: the state of the first may not be written yet
+  var Children: TArray<TChildProcess> := nil;
+  for var I := 1 to 2 do
+    Children := Children +
+        [
+          Puybox(['up'], Work.Path)
+              .Stdout(TStdio.Null)
+              .Stderr(
+                TStdio.FromFile(Work.Path + '/err' + IntToStr(I))
+              )
+              .Spawn
+        ];
+  var Cases: TArray<ISelectCase> := [Children[0].Exited, Children[1].Exited];
+  var Refused := TTask.Select(Cases);
+  Assert(Children[Refused].Wait.Code = 1);
+  var Message := TFile.ReadAllText(Work.Path + '/err' + IntToStr(Refused + 1));
+  Assert(Message.Contains('already running'), Message);
+  var Other := 1 - Refused;
+  Eventually(
+    'the start of the service',
+    function: Boolean
+    begin
+      Result := TFile.ReadAllText(Work.Path + '/err' + IntToStr(Other + 1)).Contains('started s');
+    end
+  );
+  Down(Work);
+  Children[Other].Wait;
   CheckSame(Before);
 end;
 

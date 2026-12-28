@@ -16,7 +16,14 @@ type
   private
     FBytes: TBytes;
   public
-    function Add(Kind: Char; const Name: string; const Data: string = ''): TTarBuilder;
+    // Data is the content of a file or the target of a link. Id is the user and the group
+    function Add(
+      Kind: Char;
+      const Name: string;
+      const Data: string = '';
+      Id: Integer = 0;
+      const Mode: string = ''
+    ): TTarBuilder;
     function Bytes: TBytes;
     procedure Save(const FileName: string);
   end;
@@ -55,6 +62,7 @@ implementation
 
 uses
   Puy.Net.Sockets,
+  Puy.Paths,
   Puy.Process,
   System.Classes,
   System.IOUtils,
@@ -76,7 +84,22 @@ end;
 
 { TTarBuilder }
 
-function TTarBuilder.Add(Kind: Char; const Name, Data: string): TTarBuilder;
+function Octal(Value, Digits: Integer): string;
+begin
+  Result := '';
+  for var I := 1 to Digits do
+  begin
+    Result := IntToStr(Value mod 8) + Result;
+    Value := Value div 8;
+  end;
+end;
+
+function TTarBuilder.Add(
+  Kind: Char;
+  const Name, Data: string;
+  Id: Integer;
+  const Mode: string
+): TTarBuilder;
 begin
   var Header: TBytes;
   SetLength(Header, 512);
@@ -91,21 +114,16 @@ begin
     Content := TEncoding.UTF8.GetBytes(Data)
   else
     Put(157, Data);
-  var Size := '';
-  var Rest := Length(Content);
-  for var I := 1 to 11 do
-  begin
-    Size := IntToStr(Rest mod 8) + Size;
-    Rest := Rest div 8;
-  end;
   Put(0, Name);
-  if Kind = '5' then
+  if Mode <> '' then
+    Put(100, '000' + Mode)
+  else if Kind = '5' then
     Put(100, '0000755')
   else
     Put(100, '0000644');
-  Put(108, '0000000');
-  Put(116, '0000000');
-  Put(124, Size);
+  Put(108, Octal(Id, 7));
+  Put(116, Octal(Id, 7));
+  Put(124, Octal(Length(Content), 11));
   Put(136, '00000000000');
   Put(148, '        ');
   Put(156, Kind);
@@ -114,13 +132,7 @@ begin
   var Sum := 0;
   for var B in Header do
     Inc(Sum, B);
-  var Digits := '';
-  for var I := 1 to 6 do
-  begin
-    Digits := IntToStr(Sum mod 8) + Digits;
-    Sum := Sum div 8;
-  end;
-  Put(148, Digits + #0' ');
+  Put(148, Octal(Sum, 6) + #0' ');
   var Padding: TBytes;
   SetLength(Padding, (512 - Length(Content) mod 512) mod 512);
   FBytes := FBytes + Header + Content + Padding;
@@ -144,12 +156,13 @@ end;
 constructor TWorkDir.Create;
 begin
   inherited Create;
-  Path := RunTool('mktemp -d /tmp/puybox-test.XXXXXX', []).Trim;
+  Path := '/tmp/puybox-test.' + TGUID.NewGuid.ToString.Trim(['{', '}']);
+  TDirectory.CreateDirectory(Path);
 end;
 
 destructor TWorkDir.Destroy;
 begin
-  RunTool('rm -rf --one-file-system -- "$1"', [Path]);
+  TDirectoryScope.Create('/tmp').DeleteTree(TPath.GetFileName(Path));
   inherited Destroy;
 end;
 

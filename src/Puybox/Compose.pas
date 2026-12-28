@@ -18,12 +18,14 @@ implementation
 uses
   Puy.IO,
   Puy.Net.Sockets,
+  Puy.Paths,
   Puy.Process,
   Puy.Signals,
   Puy.Tasks,
   Puybox.Base,
   Puybox.Container,
   Puybox.Host,
+  Puybox.Launch,
   Puybox.Layers,
   Puybox.Model,
   Puybox.Proxy,
@@ -112,12 +114,11 @@ end;
 // The first three numbers of a network that no route uses yet
 function ChooseSubnet(const Key: string): string;
 begin
-  var Routes := RoutesText;
   var First := StrToInt('$' + Key.Substring(0, 2));
   for var I := 0 to 255 do
   begin
     Result := '10.201.' + IntToStr((First + I) mod 256) + '.';
-    if not Routes.Contains(Result) then
+    if not IsNetworkInUse(Result + '0') then
       Exit;
   end;
   raise EPuybox.Create('every network from 10.201.0.0 to 10.201.255.0 is in use');
@@ -140,6 +141,8 @@ type
   private
     FProject: TProject;
     FKey, FSubnet: string;
+    // Held until this ends
+    FLock: TFileLock;
     FSignals: TSignalWatcher;
     FContainers: TArray<TContainer>;
     FProxies: TArray<TPortProxy>;
@@ -198,7 +201,6 @@ begin
   FContainers := FContainers + [Container];
   StartLog(FLogs, Container.Process.Stdout, Service.Name + ' | ');
   StartLog(FLogs, Container.Process.Stderr, Service.Name + ' | ');
-  Container.WaitUntilReady;
   ConnectContainer(
     BridgeName(FKey),
     BridgeName(FKey) + '-' + IntToStr(Index),
@@ -265,7 +267,10 @@ end;
 
 function TRun.Execute: Integer;
 begin
-  if ReadOwner(FKey).IsAlive then
+  // Only the lock tells two that start at the same moment apart; the state also knows one that runs
+  // with another PUYBOX_ROOT
+  TDirectory.CreateDirectory(DataRoot + '/locks');
+  if not TFileLock.TryAcquire(DataRoot + '/locks/' + FKey, FLock) or ReadOwner(FKey).IsAlive then
     raise EPuybox.Create('this project is already running');
   if Length(FProject.Services) > 250 then
     raise EPuybox.Create('too many services');
@@ -334,12 +339,12 @@ begin
     raise EPuybox.CreateFmt('there is no %s here', [FileName]);
   var Key := ProjectKey(GetCurrentDir);
   var Owner := ReadOwner(Key);
-  if Owner.IsAlive then
+  var Running: TProcess;
+  if Owner.Find(Running) then
   begin
     Note('stopping the running `puybox up`');
-    SendTerm(Owner.Pid);
-    while Owner.IsAlive do
-      Sleep(50);
+    Running.Terminate;
+    Running.Wait;
   end;
   CleanUp(Key);
   if WithVolumes then

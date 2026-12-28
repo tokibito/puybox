@@ -1,12 +1,26 @@
 # FRICTION
 
-Puy 0.3.0 で `puybox` を書いていて見つけた不具合、不足している API、書きにくい点。
+Puy 0.3.0 で `puybox` を書いていて見つけた不具合、不足している API、書きにくい点と、0.4.0 での結果。
 重要度順のまとめと、欲しい API の一覧は `REPORT.md` にある。
 
 - 種類: **不足** / **不具合** / **書きにくさ**
 - 影響: 高(外部コマンドや大きな迂回が必要) / 中(迂回できるが手間か損失がある) / 低
-- 再現コードは `puy run ファイル` でそのまま試せる。コンパイルエラーになるものは、その番号を書いた
+- 再現コードは 0.3.0 のもの。`puy +0.3.0 run ファイル` でそのまま試せる。コンパイルエラーになるものは、その番号を書いた
 - 外部コマンドの呼び出しは、すべて `src/Puybox/Host.pas` にある
+
+| 番号 | 0.4.0 での結果 |
+| --- | --- |
+| F-01 名前空間、マウント、root の切り替え | 解決。`Puy.Containers`、`TCommand.NewNamespaces`、`CreateRole`、`Exec` |
+| F-02 所有者、mode、リンク、デバイス | 解決。`TFile`、`TDirectoryScope`、`MakeCharDevice` |
+| F-03 tar | 解決。`Puy.Tar`。ただし拡張属性は F-11 |
+| F-04 自分の子でないプロセス | 解決。`TProcesses.TryOpen`、`TProcess` |
+| F-05 ネットワークの設定 | 一部。`TNetworkInterface.All` で一覧は取れる。作成と変更、経路、nftables はまだない |
+| F-06 標準ライブラリの説明 | 一部。`Puy.Process` などには付いた。`Puy.Tar` と `Puy.Containers` は、多くが宣言だけ |
+| F-07 存在しないパスの例外 | 解決。`TFile.GetInfo` は `EFileNotFoundException`(`TFileSystem.Host.GetInfo` は同じまま) |
+| F-08 `CopyFrom` | 解決 |
+| F-09 レコードの結果の `Default` | 変わらない |
+| F-10 匿名メソッドの型の推論 | 変わらない |
+| F-11 拡張属性 | 0.4.0 で見つけた |
 
 `pit` の FRICTION.md に書かれているものは、番号だけを引く(「pit F-03」など)。
 
@@ -158,6 +172,15 @@ begin
 end.
 ```
 
+## F-11 不足・中: 拡張属性を扱う API がない
+
+ファイルの拡張属性を読み書きする API がない。`TTarReader` は、pax ヘッダーの `SCHILY.xattr.*` をエラーにも
+警告にもせずに読み飛ばし、`TTarEntry` にも入れない。移行の前は `tar --xattrs` で復元していたので、
+file capability(`security.capability`)を持つプログラムを root 以外で動かすイメージでは、動作が変わる。
+デモの 3 つのイメージには、拡張属性を持つファイルはない。
+
+迂回: なし。せめて `TTarEntry` に入っていれば、落ちたことを利用者に伝えられる。
+
 ## 使ってみて問題がなかったもの
 
 `pit` では使わなかった部分で、期待どおりに動いたもの。
@@ -169,3 +192,9 @@ end.
 - `Puy.Net.HttpClient`: TLS、環境変数のプロキシ、リダイレクト
 - `System.JSON.Readers`: トークンごとの行番号
 - 静的リンクされた 1 ファイルの実行形式: VM へそのままコピーして動いた
+
+0.4.0 で加わったもの。
+
+- `CreateRole` と `NewNamespaces`: `--compress` で圧縮した実行ファイルでも、自分自身を 1 番のプロセスにできた。
+  ループバックも自動で有効になり、`Exec` の後に余計なファイル記述子や環境変数は残らない
+- `Puy.Tar`: デモの 3 つのイメージ(約 3,800 エントリ)で、所有者、mode、時刻、リンクがすべてアーカイブどおりだった
