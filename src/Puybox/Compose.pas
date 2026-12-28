@@ -9,7 +9,7 @@ uses
 
 // Runs one container with the streams of puybox, and without a network. Returns its exit code
 function RunOne(const ImageName: string; const Command: TArray<string>): Integer;
-// Runs the project of ./compose.json until all containers have ended or a signal comes
+// Runs the project of the compose file in this directory until all containers have ended or a signal comes
 function Up: Integer;
 procedure Down(WithVolumes: Boolean);
 
@@ -31,11 +31,11 @@ uses
   Puybox.Proxy,
   Puybox.Runtime,
   Puybox.Tree,
+  Puybox.YamlTree,
   System.IOUtils,
   System.SysUtils;
 
 const
-  FileName = 'compose.json';
   LocalHosts = '127.0.0.1'#9'localhost'#10;
   // From SIGTERM to SIGKILL, in milliseconds
   StopTimeout = 10000;
@@ -317,13 +317,30 @@ begin
   end;
 end;
 
+// The first one is used. Raises when there is none
+function ComposeFiles: TArray<string>;
+begin
+  Result := nil;
+  for var Name in ['compose.yaml', 'compose.yml', 'compose.json'] do
+    if TFile.Exists(Name) then
+      Result := Result + [Name];
+  if Result = nil then
+    raise EPuybox.Create('there is no compose.yaml, compose.yml or compose.json here');
+end;
+
 function Up: Integer;
 begin
-  if not TFile.Exists(FileName) then
-    raise EPuybox.CreateFmt('there is no %s here', [FileName]);
+  var Files := ComposeFiles;
+  var FileName := Files[0];
+  if Length(Files) > 1 then
+    Note(Format('using %s of %s', [FileName, JoinStrings(Files, ', ')]));
   var Project: TProject;
   try
-    Project := ReadProject(ReadJson(ReadText(FileName)));
+    var Text := ReadText(FileName);
+    if FileName.EndsWith('.json') then
+      Project := ReadProject(ReadJson(Text))
+    else
+      Project := ReadProject(ReadYaml(Text));
   except
     on E: EPuybox do
       raise EPuybox.CreateFmt('%s: %s', [FileName, E.Message]);
@@ -335,8 +352,7 @@ procedure Down(WithVolumes: Boolean);
 begin
   // The file is not read, so that a changed one does not matter. But there must be one, or a
   // wrong directory would look like success
-  if not TFile.Exists(FileName) then
-    raise EPuybox.CreateFmt('there is no %s here', [FileName]);
+  ComposeFiles;
   var Key := ProjectKey(GetCurrentDir);
   var Owner := ReadOwner(Key);
   var Running: TProcess;
