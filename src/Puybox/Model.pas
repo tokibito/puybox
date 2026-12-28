@@ -6,6 +6,7 @@ unit Puybox.Model;
 interface
 
 uses
+  Puybox.Network,
   Puybox.Tree,
   System.SysUtils;
 
@@ -22,9 +23,22 @@ type
     ReadOnly: Boolean;
   end;
 
+  TBuild = record
+    Context: string;
+    // Relative to Context
+    Dockerfile: string;
+    Target: string;
+    // NAME=VALUE
+    Args: TArray<string>;
+    Network: TNetworkMode;
+  end;
+
   TService = record
     Name: string;
+    // Empty for one that is only built
     Image: string;
+    HasBuild: Boolean;
+    Build: TBuild;
     // Without a command the one of the image is used
     HasCommand: Boolean;
     Command: TArray<string>;
@@ -224,6 +238,37 @@ begin
     Result := Result + [Node.Keys[I] + '=' + TextOf(Node.Items[I], Path + '.' + Node.Keys[I])];
 end;
 
+function ReadBuild(const Node: TNode; const Path: string): TBuild;
+begin
+  Result := Default(TBuild);
+  Result.Context := '.';
+  Result.Dockerfile := 'Dockerfile';
+  if Node.Kind = TNodeKind.Scalar then
+  begin
+    Result.Context := Node.Text;
+    Exit;
+  end;
+  Expect(Node, TNodeKind.Map, Path);
+  for var I := 0 to High(Node.Items) do
+  begin
+    var Key := Node.Keys[I];
+    var Value := Node.Items[I];
+    var ItemPath := Path + '.' + Key;
+    if Key = 'context' then
+      Result.Context := TextOf(Value, ItemPath)
+    else if Key = 'dockerfile' then
+      Result.Dockerfile := TextOf(Value, ItemPath)
+    else if Key = 'target' then
+      Result.Target := TextOf(Value, ItemPath)
+    else if Key = 'args' then
+      Result.Args := ReadEnvironment(Value, ItemPath)
+    else if Key = 'network' then
+      Result.Network := ParseNetworkMode(TextOf(Value, ItemPath))
+    else
+      Fail(Value, '%s is not supported', [ItemPath]);
+  end;
+end;
+
 function ReadVolume(const Node: TNode; const Path: string; const Known: TArray<string>): TVolumeUse;
 begin
   Result := Default(TVolumeUse);
@@ -283,6 +328,11 @@ begin
     try
       if Key = 'image' then
         Result.Image := TextOf(Value, ItemPath)
+      else if Key = 'build' then
+      begin
+        Result.HasBuild := True;
+        Result.Build := ReadBuild(Value, ItemPath);
+      end
       else if Key = 'command' then
       begin
         Result.HasCommand := Value.Kind <> TNodeKind.NullValue;
@@ -320,8 +370,8 @@ begin
       end;
     end;
   end;
-  if Result.Image = '' then
-    Fail(Node, '%s has no image', [Path]);
+  if (Result.Image = '') and not Result.HasBuild then
+    Fail(Node, '%s has no image and no build', [Path]);
 end;
 
 // Puts every service after the ones it depends on, and keeps the order of the file otherwise

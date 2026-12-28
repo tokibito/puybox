@@ -27,9 +27,12 @@ procedure Note(const Text: string);
 function PathKind(const Path: string): TPathKind;
 // `./a//b/` becomes `a/b`, and the root becomes ''. Raises for absolute paths and `..`
 function SafeRelative(const Name: string): string;
+// The parts without empty ones, `.` and `..`, which stops at the root. The result is relative
+function CleanPath(const Path: string): string;
 // Raises when a directory on the way from Root to Relative is a symbolic link
 procedure CheckParents(const Root, Relative: string);
 function ParentOf(const Relative: string): string;
+function LastPart(const Name: string): string;
 function Sha256(const Text: string): string; overload;
 function Sha256(const Bytes: TBytes): string; overload;
 function JoinStrings(const Items: TArray<string>; const Separator: string): string;
@@ -104,11 +107,30 @@ begin
   end;
 end;
 
+function CleanPath(const Path: string): string;
+begin
+  Result := '';
+  for var Part in Path.Split(['/']) do
+    if Part = '..' then
+      Result := ParentOf(Result)
+    else if (Part <> '') and (Part <> '.') then
+    begin
+      if Result <> '' then
+        Result := Result + '/';
+      Result := Result + Part;
+    end;
+end;
+
 function ParentOf(const Relative: string): string;
 begin
   Result := Relative.Substring(0, Relative.LastIndexOf('/') + 1);
   if Result <> '' then
     Result := Result.Substring(0, Length(Result) - 1);
+end;
+
+function LastPart(const Name: string): string;
+begin
+  Result := Name.Substring(Name.LastIndexOf('/') + 1);
 end;
 
 procedure CheckParents(const Root, Relative: string);

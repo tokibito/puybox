@@ -1,7 +1,7 @@
 # puybox
 
 Object Pascal([Puy](https://github.com/puy-lang/puy))だけで書いた、Linux 用のコンテナ実行ツール。
-Docker なしで Docker Hub のイメージを取得し、`compose.yaml` に書いた複数のコンテナを起動する。
+Docker なしで、Docker Hub のイメージの取得、`Dockerfile` からのビルド、`compose.yaml` に書いた複数のコンテナの起動を行う。
 
 目的は Puy の実用性の検証。結果は [REPORT.md](REPORT.md) にまとめた。
 
@@ -12,12 +12,13 @@ Docker なしで Docker Hub のイメージを取得し、`compose.yaml` に書�
 
 ```
 puybox pull IMAGE
-puybox run IMAGE [COMMAND [ARGUMENT...]]
+puybox run [--network bridge|host|none] IMAGE [COMMAND [ARGUMENT...]]
+puybox build [-t NAME] [OPTION...] DIRECTORY   # オプションは build --help
 puybox up                 # ここの compose.yaml を起動する。Ctrl+C で全部止まる
 puybox down [--volumes]   # 片付ける。--volumes で名前付きボリュームも消す
 ```
 
-`demo/compose.yaml` が、nginx と Valkey の 2 つを動かす例。
+`demo/compose.yaml` が、nginx と Valkey の 2 つを動かす例。`demo/build` が、ビルドしたイメージを動かす例。
 
 動かすには root と次のものが要る(Ubuntu 24.04 で確認)。
 
@@ -32,8 +33,18 @@ puybox down [--volumes]   # 片付ける。--volumes で名前付きボリュー
 `compose.yaml`、`compose.yml`、`compose.json` の順に探し、最初に見つけたものを使う。YAML では、アンカー、エイリアス、
 `<<` によるマージも使える。
 
-対応する項目は `image`、`command`、`environment`、`volumes`(名前付きのみ)、`ports`、`depends_on`(起動順だけ)、
+対応する項目は `image`、`build`(`context`、`dockerfile`、`target`、`args`、`network`)、`command`、`environment`、`volumes`(名前付きのみ)、`ports`、`depends_on`(起動順だけ)、
 `mem_limit`。ほかの項目があると、項目名と行番号を示して止まる。
+
+`build` のあるサービスは、`up` のたびにビルドする。変わっていなければキャッシュを使うので、すぐに終わる。
+
+## Dockerfile
+
+- 対応する命令は `FROM`(マルチステージ、`scratch`)、`ARG`、`ENV`、`RUN`、`COPY`(`--from`、`--chown`、`--chmod`)、
+  `WORKDIR`、`USER`、`CMD`、`ENTRYPOINT`、`SHELL`。`.dockerignore` も読む
+- `EXPOSE`、`LABEL`、`MAINTAINER` は読み飛ばす。`VOLUME`、`STOPSIGNAL`、`HEALTHCHECK` は、効果がないことを表示する
+- `ADD`、`ONBUILD`、`RUN --mount`、ヒアドキュメントなどは、行番号を示して止まる
+- できたイメージは手元の puybox だけで使える。レイヤーは 1 つのイメージに 100 個まで
 
 ## 開発
 
@@ -46,7 +57,7 @@ puy build && puy test -j 1
 テストは実際のイメージを動かし、マウントやリンクの残りを調べる。root で、使い捨ての仮想マシンの中で実行する。
 8080 番のポートを使い、前後の状態を比べるので、`-j 1` が要る。状態を調べるのに、findmnt、ip、nft、ps なども使う。
 
-GitHub でリリースを公開すると、`.github/workflows/release.yml` がテストとビルドを行い、zip(linux-x64、linux-arm64)を
+プルリクエストごとに、`.github/workflows/test.yml` がテストを行う。GitHub でリリースを公開すると、`.github/workflows/release.yml` がテストとビルドを行い、zip(linux-x64、linux-arm64)を
 リリースに添付する。リリースの実行ファイルは `--compress` で圧縮してあり、起動のたびに自分をメモリ上(memfd)に展開する。
 memfd からの実行を禁止したホスト(`vm.memfd_noexec=2`)では、`puy build` で作った圧縮なしのものを使う。
 

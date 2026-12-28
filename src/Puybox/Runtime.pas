@@ -6,10 +6,14 @@ unit Puybox.Runtime;
 //   ROOT/containers/KEY/SERVICE/   the writable layer        CGROUP2/puybox/KEY/SERVICE
 //   ROOT/volumes/KEY/NAME/         the named volumes         bridge puyboxKEY, links puyboxKEY-N
 //   /run/puybox/KEY/state.json     who runs it               nftables table ip puybox_KEY
+//
+// `puybox run` and `puybox build` are projects too, with a key made of their process. Its hash takes
+// the place of the key where a name must be short.
 
 interface
 
 uses
+  Puy.Paths,
   Puy.Process;
 
 type
@@ -24,11 +28,16 @@ type
   end;
 
 function ProjectKey(const Directory: string): string;
+// The key itself when it is the one of a directory
+function ShortKey(const Key: string): string;
 function ContainersDir(const Key: string): string;
+function BundleDir(const Key, Name: string): string;
 function VolumesDir(const Key: string): string;
 function BridgeName(const Key: string): string;
 function TableName(const Key: string): string;
 
+// Held while the network of the host is changed
+function LockNetwork: TFileLock;
 procedure WriteState(const Key, Directory, Subnet: string);
 // Pid is 0 when there is no state
 function ReadOwner(const Key: string): TOwner;
@@ -43,7 +52,7 @@ procedure EnableIpForward;
 // Kills what still runs and removes everything but the named volumes and the images
 procedure CleanUp(const Key: string);
 procedure RemoveVolumes(const Key: string);
-// The same for the containers of `puybox run` that was killed
+// The same for each `puybox run` and `puybox build` that was killed
 procedure CleanUpDeadRuns;
 function RunKey(const Owner: TOwner): string;
 
@@ -92,9 +101,27 @@ begin
   Result := Sha256(Directory).Substring(0, 6);
 end;
 
+function ShortKey(const Key: string): string;
+begin
+  Result := Key;
+  if Length(Key) > 6 then
+    Result := Sha256(Key).Substring(0, 6);
+end;
+
+function LockNetwork: TFileLock;
+begin
+  TDirectory.CreateDirectory(DataRoot + '/locks');
+  Result := TFileLock.Acquire(DataRoot + '/locks/network');
+end;
+
 function ContainersDir(const Key: string): string;
 begin
   Result := DataRoot + '/containers/' + Key;
+end;
+
+function BundleDir(const Key, Name: string): string;
+begin
+  Result := ContainersDir(Key) + '/' + Name;
 end;
 
 function VolumesDir(const Key: string): string;
@@ -104,12 +131,12 @@ end;
 
 function BridgeName(const Key: string): string;
 begin
-  Result := 'puybox' + Key;
+  Result := 'puybox' + ShortKey(Key);
 end;
 
 function TableName(const Key: string): string;
 begin
-  Result := 'puybox_' + Key;
+  Result := 'puybox_' + ShortKey(Key);
 end;
 
 procedure WriteState(const Key, Directory, Subnet: string);
@@ -221,24 +248,34 @@ begin
     TDirectory.Delete(Parent);
 end;
 
+procedure RemoveNetwork(const Key: string);
+begin
+  var Lock := LockNetwork;
+  try
+    var Links: TArray<string> := nil;
+    for var Name in LinkNames do
+      if Name.StartsWith(BridgeName(Key) + '-') or (Name = BridgeName(Key)) then
+        Links := Links + [Name];
+    // The bridge comes before the table and goes after it: without a link there is no table, and
+    // `puybox run --network none` needs no nft
+    if Links <> nil then
+      DeleteNat(TableName(Key));
+    for var Name in Links do
+      DeleteLink(Name);
+    if TDirectory.Exists(RunRoot + '/' + Key) then
+      RemoveTree(RunRoot, RunRoot + '/' + Key);
+    RestoreIpForward;
+  finally
+    Lock.Release;
+  end;
+end;
+
 procedure CleanUp(const Key: string);
 begin
   RemoveCgroups(Key);
-  var Links: TArray<string> := nil;
-  for var Name in LinkNames do
-    if Name.StartsWith(BridgeName(Key) + '-') or (Name = BridgeName(Key)) then
-      Links := Links + [Name];
-  // The bridge comes before the table and goes after it: without a link there is no table, and
-  // `puybox run` needs no nft
-  if Links <> nil then
-    DeleteNat(TableName(Key));
-  for var Name in Links do
-    DeleteLink(Name);
   // The mounts of the containers were in their own namespaces, and went with them
   RemoveBelowData(ContainersDir(Key));
-  if TDirectory.Exists(RunRoot + '/' + Key) then
-    RemoveTree(RunRoot, RunRoot + '/' + Key);
-  RestoreIpForward;
+  RemoveNetwork(Key);
 end;
 
 procedure RemoveVolumes(const Key: string);
@@ -253,20 +290,21 @@ end;
 
 procedure CleanUpDeadRuns;
 begin
-  if not TDirectory.Exists(DataRoot + '/containers') then
-    Exit;
-  for var Entry in TFileSystem.Host.ListDirectory(DataRoot + '/containers') do
+  for var Root in [DataRoot + '/containers', RunRoot] do
   begin
-    var Parts := Entry.Name.Split(['-']);
-    if (Length(Parts) <> 3) or (Parts[0] <> 'run') then
+    if not TDirectory.Exists(Root) then
       Continue;
-    var Owner := Default(TOwner);
-    Owner.Pid := StrToInt64(Parts[1]);
-    Owner.Started := Parts[2];
-    if Owner.IsAlive then
-      Continue;
-    RemoveCgroups(Entry.Name);
-    RemoveBelowData(ContainersDir(Entry.Name));
+    for var Entry in TFileSystem.Host.ListDirectory(Root) do
+    begin
+      var Parts := Entry.Name.Split(['-']);
+      if (Length(Parts) <> 3) or (Parts[0] <> 'run') then
+        Continue;
+      var Owner := Default(TOwner);
+      Owner.Pid := StrToInt64(Parts[1]);
+      Owner.Started := Parts[2];
+      if not Owner.IsAlive then
+        CleanUp(Entry.Name);
+    end;
   end;
 end;
 

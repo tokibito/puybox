@@ -22,6 +22,7 @@ Puy 0.3.0 で `puybox` を書いていて見つけた不具合、不足してい
 | F-10 匿名メソッドの型の推論 | 変わらない |
 | F-11 拡張属性 | 0.4.0 で見つけた |
 | F-12 YAML の値の行番号 | 0.4.0 で見つけた |
+| F-13 から F-17 | 0.4.0 で `build` を書いて見つけた |
 
 `pit` の FRICTION.md に書かれているものは、番号だけを引く(「pit F-03」など)。
 
@@ -190,6 +191,87 @@ file capability(`security.capability`)を持つプログラムを root 以外で
 
 迂回: 語を置き換えて読み直し、位置を探す(`YamlTree.pas`、DECISIONS.md D-14)。
 
+`build` では影響が増えた。
+
+- overlayfs は、作り直されたディレクトリに `trusted.overlay.opaque` を付ける。これを読めないので、レイヤーの差分を
+  tar にできず、イメージを外に出せない(DECISIONS.md D-15)
+- `COPY` でも file capability が落ちる
+
+## F-13 不具合・中: 定数の配列に、型名を付けた列挙値を書けない
+
+`TFileKind` の値は型名を付けないと使えない(E0736)が、付けると定数の配列として読めない。`(` の次の値を、かっこで囲んだ
+1 つの式と解釈しているように見える。レコードの配列の中(`(Kind: TFileKind.fkFile)`)なら書ける。
+
+```pascal
+program F13;
+uses System.SysUtils;
+const
+  // E0702: expected `array[0..1] of TFileKind`, found `TFileKind`。続けて E0400: expected `)`, found `,`
+  Kinds: array[0..1] of TFileKind = (TFileKind.fkFile, TFileKind.fkOther);
+begin
+end.
+```
+
+迂回: ルーチンの中で `var Kinds: TArray<TFileKind> := [...]` とする(`Copy.pas` の `ReadMode`)。
+
+## F-14 不足・中: ディレクトリを root とみなしてリンクをたどれない
+
+`TDirectoryScope` の `InsideOnly` は、絶対パスのリンクを拒む。コンテナのイメージでは `/var/run -> /run` のようなリンクは
+普通で、`/run` はイメージの中の `/run` を指す。Linux の `openat2` の `RESOLVE_IN_ROOT` に当たる動作がない。
+
+```pascal
+program F14;
+uses Puy.Paths, System.IOUtils;
+begin
+  TDirectory.CreateDirectory('root/run');
+  TFile.WriteAllText('root/run/x', 'x');
+  TFile.CreateSymLink('root/link', '/run');
+  // EInOutError: 'link' leads out of the directory。期待は root/run/x の内容
+  WriteLn(TDirectoryScope.Create('root').ReadAllText('link/x'));
+end.
+```
+
+迂回: リンクを 1 段ずつ自分でたどる(`RootFs.pas` の `ResolveInRoot`、約 45 行)。調べてから使うまでの間に
+入れ替えられる余地が残るので、何も動いていないファイルシステムにしか使えない。
+
+## F-15 不足・低: ワイルドカードの照合がない
+
+`*.md` のような名前の照合だけを行う関数がない。`TFilePath.Entries` のパターンは、ディレクトリを読むときにしか使えない。
+`**` もない。`.dockerignore` と `COPY` のために自分で書いた(`Patterns.pas`、約 150 行)。
+
+## F-16 書きにくさ・低: 1 文字の文字列が `Char` になる
+
+`var` の型と配列の要素の型を最初の値から決めるので、1 文字だけの文字列で始まると、続く文字列がエラーになる。
+並べる順序を変えるだけで通るので、理由に気付きにくい。
+
+```pascal
+program F16;
+begin
+  for var Pattern in ['a*c', '*'] do WriteLn(Pattern); // 動く
+  for var Pattern in ['*', 'a*c'] do WriteLn(Pattern); // E0702: expected `Char`, found `string`
+end.
+```
+
+## F-17 書きにくさ・低: `Exit(...)` でしか終わらない `while True` に E2001 が出る
+
+ループの後には進まないのに、「`Result` を代入せずに終わることがある」というエラーになる。先頭に意味のない代入が要る。
+
+```pascal
+program F17;
+function Next(N: Integer): Integer;
+begin // E2001
+  while True do
+  begin
+    Inc(N);
+    if N mod 7 = 0 then
+      Exit(N);
+  end;
+end;
+begin
+  WriteLn(Next(1));
+end.
+```
+
 ## 使ってみて問題がなかったもの
 
 `pit` では使わなかった部分で、期待どおりに動いたもの。
@@ -207,3 +289,12 @@ file capability(`security.capability`)を持つプログラムを root 以外で
 - `CreateRole` と `NewNamespaces`: `--compress` で圧縮した実行ファイルでも、自分自身を 1 番のプロセスにできた。
   ループバックも自動で有効になり、`Exec` の後に余計なファイル記述子や環境変数は残らない
 - `Puy.Tar`: デモの 3 つのイメージ(約 3,800 エントリ)で、所有者、mode、時刻、リンクがすべてアーカイブどおりだった
+
+`build` で加わったもの。
+
+- `TTask.Detached` と `Cancel`: ビルド全体をタスクにして、シグナルと一緒に `Select` で待つだけで、ダウンロードの途中でも
+  子プロセスの待ち中でも止められた
+- `TJson.Serialize<T>`: 入れ子のレコードを、そのまま別のプロセスへの依頼、保存するイメージ、キャッシュの鍵に使えた
+- `CreateRole`: 名前空間の違う処理を同じプログラムの中に書ける。`COPY` もこれで動く
+- `TCommandLine.TryParse`: 属性だけで `build` のオプションとヘルプができた
+- `TFileLock`、`TRegEx`、`TDirectory.Move`

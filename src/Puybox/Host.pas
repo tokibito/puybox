@@ -12,6 +12,7 @@ uses
 // Files
 procedure RemoveTree(const Root, Path: string);
 procedure CopyOwnerAndMode(const Source, Target: string);
+function HasSameOwnerAndMode(const One, Other: string): Boolean;
 function CgroupRoot: string;
 
 // The network
@@ -28,6 +29,9 @@ procedure DeleteLink(const Name: string);
 procedure CreateNat(const Table, Bridge, Subnet: string);
 // Does nothing when there is none
 procedure DeleteNat(const Table: string);
+// Whether the iptables rules of the host, as Docker sets them, stop what containers send. Our own
+// table cannot overrule them
+function DropsForwarded: Boolean;
 
 implementation
 
@@ -89,6 +93,13 @@ begin
   // The owner first: a change of it can clear permissions
   TFile.SetOwner(Target, Info.UserId, Info.GroupId);
   TFile.SetPermissions(Target, Info.Permissions);
+end;
+
+function HasSameOwnerAndMode(const One, Other: string): Boolean;
+begin
+  var A := TFile.GetInfo(One);
+  var B := TFile.GetInfo(Other);
+  Result := (A.UserId = B.UserId) and (A.GroupId = B.GroupId) and (A.Permissions = B.Permissions);
 end;
 
 function CgroupRoot: string;
@@ -181,6 +192,12 @@ end;
 procedure DeleteNat(const Table: string);
 begin
   Run(Tool('nft', [WithoutTable(Table)]), 'nft');
+end;
+
+function DropsForwarded: Boolean;
+begin
+  var Done := Tool('nft', ['list', 'chain', 'ip', 'filter', 'FORWARD']).Output(False);
+  Result := Done.Status.Success and Done.StdoutText.Contains('policy drop');
 end;
 
 end.
