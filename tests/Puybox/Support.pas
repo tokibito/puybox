@@ -107,7 +107,8 @@ end;
 function Snapshot: string;
 begin
   Result := RunTool(
-    'mkdir -p /var/lib/puybox/blobs /var/lib/puybox/images /var/lib/puybox/refs /var/lib/puybox/locks; ' +
+    'mkdir -p /var/lib/puybox/blobs /var/lib/puybox/images /var/lib/puybox/refs /var/lib/puybox/locks ' +
+        '/var/lib/puybox/layers /var/lib/puybox/cache; ' +
         'findmnt --raw --noheadings; ip -o link | sed "s/ qdisc.*//"; ip route; nft --stateless list ruleset; ' +
         'find /sys/fs/cgroup -type d -name "puybox*"; cat /proc/sys/net/ipv4/ip_forward; ' +
         'ls -d /run/puybox* 2>&1 || true; ls /var/lib/puybox; ps -e -o args= | grep "/linux-[^ ]*/puybo[x] " || true',
