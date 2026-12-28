@@ -8,6 +8,7 @@ uses
   Puy.Testing,
   Puybox.Base,
   Puybox.Model,
+  Puybox.Network,
   Puybox.Tree,
   Puybox.YamlTree,
   System.IOUtils,
@@ -79,6 +80,25 @@ begin
   Assert(Service.Volumes[0].ReadOnly and (Service.Volumes[0].Target = 'a/b'));
 end;
 
+[Test]
+procedure ReadsBuild;
+begin
+  var Project := ReadProject(
+    ReadYaml(
+      'services:'#10'  a: {build: ./x}'#10'  b:'#10'    image: name'#10'    build:'#10 +
+          '      context: y'#10'      dockerfile: D'#10'      target: t'#10'      args: {A: 1}'#10 +
+          '      network: host'
+    )
+  );
+  var A := Project.Services[0];
+  Assert(A.HasBuild and (A.Image = '') and (A.Build.Context = './x'));
+  Assert((A.Build.Dockerfile = 'Dockerfile') and (A.Build.Network = TNetworkMode.Bridge));
+  var B := Project.Services[1];
+  Assert(B.HasBuild and (B.Image = 'name') and (B.Build.Context = 'y'));
+  Assert((B.Build.Dockerfile = 'D') and (B.Build.Target = 't'));
+  Assert((JoinStrings(B.Build.Args, '|') = 'A=1') and (B.Build.Network = TNetworkMode.Host));
+end;
+
 procedure Refuse(const Text, Message: string);
 begin
   var E := AssertRaises<EPuybox>(
@@ -108,12 +128,14 @@ begin
   RefuseItem('"ports": ["80"]', 'a port must be');
   RefuseItem('"ports": ["53:53/udp"]', 'only TCP');
   RefuseItem('"ports": ["0:80"]', 'invalid port');
+  RefuseItem('"build": {"context": ".", "ssh": "x"}', 's.build.ssh is not supported');
+  RefuseItem('"build": {"network": "x"}', 'the network must be');
   RefuseItem('"mem_limit": "1.5g"', 'invalid size');
   RefuseItem('"environment": ["A"]', 'A has no value');
   Refuse('{"services": {"s": {"image": "i"}}, "networks": {}}', 'networks is not supported');
   Refuse('{"services": {"s": {"image": "i"}}, "volumes": {"v": {"driver": "x"}}}', 'v.driver');
   Refuse('{"services": {"../s": {"image": "i"}}}', 'invalid service name');
-  Refuse('{"services": {"s": {}}}', 'has no image');
+  Refuse('{"services": {"s": {}}}', 'has no image and no build');
   Refuse('{"services": {}}', 'no services');
   Refuse('{"services": '#10'{"s": }}', 'line 2');
   Refuse('{"services": {"s": {"image": "i"}, "s": {"image": "j"}}}', 'line 1');
@@ -182,7 +204,10 @@ begin
   RefuseYaml(Format(Text, ['ports:'#10'    - 80:80'#10'    - 53:53/udp']), 'line 9: only TCP');
   RefuseYaml(Format(Text, ['volumes: ["./x:/y"]']), 'line 7: services.s.volumes: only named');
   RefuseYaml(Format(Text, ['mem_limit: 1.5']), 'line 7: invalid size: 1.5');
-  RefuseYaml('services:'#10'  s:'#10'    command: x', 'line 2: services.s has no image');
+  RefuseYaml(
+    'services:'#10'  s:'#10'    command: x',
+    'line 2: services.s has no image and no build'
+  );
   // The key of an alias stands where the anchor is
   RefuseYaml(
     'services:'#10'  a: &a'#10'    image: i'#10'    tty: 1'#10'  b:'#10'    <<: *a',

@@ -30,11 +30,6 @@ uses
 const
   WhiteoutPrefix = '.wh.';
 
-function LastPart(const Name: string): string;
-begin
-  Result := Name.Substring(Name.LastIndexOf('/') + 1);
-end;
-
 procedure ApplyWhiteout(const Base, RootFs, Name: string);
 begin
   var Parent := ParentOf(Name);

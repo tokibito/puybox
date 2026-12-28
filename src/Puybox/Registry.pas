@@ -26,6 +26,10 @@ type
     DiffIds: TArray<string>;
     Entrypoint, Cmd, Env: TArray<string>;
     User, WorkingDir: string;
+    // What `puybox build` has put over the layers, the topmost last: names below ROOT/layers
+    Overlays: TArray<string>;
+    // The directories of the root file system below ROOT, the topmost first
+    function Lowers: TArray<string>;
   end;
 
   TRegistry = class(TRefObject)
@@ -45,6 +49,8 @@ type
     // The image of the last pull, pulled now when there was none
     function Get(const Name: string): TImage;
     function BlobFile(const Digest: string): string;
+    // Gives a built image a name
+    procedure Tag(const Name: string; const Image: TImage);
   end;
 
 // The name of this computer's CPU in an image index
@@ -53,6 +59,7 @@ function Architecture: string;
 implementation
 
 uses
+  Puy.Json,
   Puy.Net.Http,
   Puy.Net.HttpClient,
   Puybox.Base,
@@ -135,6 +142,16 @@ end;
 function TReference.ToString: string;
 begin
   Result := Repository + ':' + Tag;
+end;
+
+{ TImage }
+
+function TImage.Lowers: TArray<string>;
+begin
+  Result := nil;
+  for var Overlay in Overlays do
+    Result := ['layers/' + Overlay] + Result;
+  Result := Result + ['images/' + Id];
 end;
 
 { TRegistry }
@@ -300,7 +317,11 @@ begin
   var Reference := TReference.Parse(Name);
   if not TFile.Exists(RefFile(Reference)) then
     Pull(Name);
-  var Manifest := TJSONValue.Parse(ReadText(BlobFile(ReadText(RefFile(Reference)))));
+  var Ref := ReadText(RefFile(Reference));
+  // Not the digest of a manifest, but an image of `puybox build`
+  if Ref.StartsWith('{') then
+    Exit(TJson.Deserialize<TImage>(Ref));
+  var Manifest := TJSONValue.Parse(ReadText(BlobFile(Ref)));
   var ConfigDigest := Manifest.GetValue<string>('config.digest');
   Result := Default(TImage);
   Result.Id := ConfigDigest.Substring(7);
@@ -320,6 +341,15 @@ begin
   Result.Env := StringsOf(Config.FindValue('config.Env'));
   Result.User := TextAt(Config, 'config.User');
   Result.WorkingDir := TextAt(Config, 'config.WorkingDir');
+end;
+
+procedure TRegistry.Tag(const Name: string; const Image: TImage);
+begin
+  var Reference := TReference.Parse(Name);
+  if Reference.Tag.StartsWith('sha256:') then
+    raise EPuybox.CreateFmt('a digest cannot be the name of a built image: %s', [Name]);
+  TDirectory.CreateDirectory(FRoot + '/refs');
+  WriteTextAtomic(RefFile(Reference), TJson.Serialize<TImage>(Image));
 end;
 
 end.

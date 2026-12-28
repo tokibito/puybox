@@ -7,7 +7,8 @@ unit Puybox.Launch;
 interface
 
 uses
-  Puy.Process;
+  Puy.Process,
+  Puybox.RootFs;
 
 const
   // What App looks for in TAppWorker.Role
@@ -22,24 +23,28 @@ type
   end;
 
   TLaunch = record
-    // Holds the directories upper, work and merged
-    Bundle: string;
-    Lower: string;
+    Bundle: TBundle;
     CgroupDir: string;
     HostName: string;
     Volumes: TArray<TVolumeMount>;
-    UserId, GroupId: Cardinal;
-    ExtraGroups: TArray<Cardinal>;
+    // As the image names it
+    User: string;
     WorkingDir: string;
-    // NAME=VALUE
+    // NAME=VALUE, over HOME of the user. A later value replaces an earlier one
     Environment: TArray<string>;
     Command: TArray<string>;
-    // Waits for a line on stdin before the command. The command itself gets /dev/null as stdin
+    // The contents of /etc/hosts and /etc/resolv.conf. No resolv.conf when it is empty
+    Hosts, Resolv: string;
+    // Shares the network of the host
+    HostNetwork: Boolean;
+    // Waits for Proceed before the command
     WaitForNetwork: Boolean;
   end;
 
 // The namespaces exist when this returns
 function SpawnContainer(const Launch: TLaunch; const Stdin, Stdout, Stderr: TStdio): TChildProcess;
+// Ends the waiting for the network
+procedure Proceed(const Launch: TLaunch);
 // The role. Only returns when the command cannot start, with the exit code
 function RunInit(const Bundle: string): Integer;
 
@@ -58,25 +63,37 @@ begin
   Result := Bundle + '/launch.json';
 end;
 
+function GoFile(const Bundle: string): string;
+begin
+  Result := Bundle + '/go';
+end;
+
+procedure Proceed(const Launch: TLaunch);
+begin
+  TFile.WriteAllText(GoFile(Launch.Bundle.Directory), '');
+end;
+
 function SpawnContainer(const Launch: TLaunch; const Stdin, Stdout, Stderr: TStdio): TChildProcess;
 begin
   // In a file and not in the arguments, which every user can read: the environment has passwords
   var Target := TFile.CreateNew(
-    LaunchFile(Launch.Bundle),
+    LaunchFile(Launch.Bundle.Directory),
     [TFilePermission.fpOwnerRead, TFilePermission.fpOwnerWrite]
   );
   var Bytes := TEncoding.UTF8.GetBytes(TJson.Serialize<TLaunch>(Launch));
   Target.WriteBuffer(Bytes, Length(Bytes));
   Target.Close;
+  var Namespaces: TNamespaces := [
+    TNamespace.Mount,
+    TNamespace.Pid,
+    TNamespace.Uts,
+    TNamespace.Ipc
+  ];
+  if not Launch.HostNetwork then
+    Include(Namespaces, TNamespace.Network);
   // Ctrl+C must reach puybox alone, which then stops the containers in order
-  Result := TCommand.CreateRole(InitRole, [Launch.Bundle])
-      .NewNamespaces([
-        TNamespace.Mount,
-        TNamespace.Pid,
-        TNamespace.Uts,
-        TNamespace.Ipc,
-        TNamespace.Network
-      ])
+  Result := TCommand.CreateRole(InitRole, [Launch.Bundle.Directory])
+      .NewNamespaces(Namespaces)
       .Cgroup(Launch.CgroupDir)
       .Stdin(Stdin)
       .Stdout(Stdout)
@@ -121,28 +138,26 @@ begin
   );
 end;
 
-procedure MountAll(const Launch: TLaunch; const Merged: string);
+// Everything that needs to see the files of the image
+procedure PrepareRoot(const Launch: TLaunch; const Root: TDirectoryScope; out User: TUser);
 begin
-  TMounts.Mount(
-    'overlay',
-    'puybox',
-    Merged,
-    [
-      'lowerdir=' + TMounts.OverlayPath(Launch.Lower),
-      'upperdir=' + TMounts.OverlayPath(Launch.Bundle + '/upper'),
-      'workdir=' + TMounts.OverlayPath(Launch.Bundle + '/work')
-    ],
-    [TMountFlag.NoDev]
-  );
-  // Held open: no link of the image can lead a mount out of it
-  var Root := TDirectoryScope.Create(Merged, TScopeLinks.NoLinks);
+  User := FindUser(Root, Launch.User);
+  // Real directories, so that a mount there cannot follow a link of the image
+  for var Name in ['proc', 'dev', 'etc'] do
+    MakeRealDirectories(Root, Name);
+  ReplaceText(Root, 'etc/hosts', Launch.Hosts);
+  ReplaceText(Root, 'etc/hostname', Launch.HostName + #10);
+  if Launch.Resolv <> '' then
+    ReplaceText(Root, 'etc/resolv.conf', Launch.Resolv);
   for var Volume in Launch.Volumes do
   begin
+    MakeRealDirectories(Root, Volume.Target);
     var Flags: TMountFlags := [];
     if Volume.ReadOnly then
       Flags := [TMountFlag.ReadOnly];
     TMounts.Bind(Volume.Source, Root, Volume.Target, Flags, False);
   end;
+  MakeDirectories(Root, Launch.WorkingDir, TNewDirectory.Plain);
   TMounts.Mount(
     'proc',
     'proc',
@@ -152,7 +167,6 @@ begin
     [TMountFlag.NoSuid, TMountFlag.NoDev, TMountFlag.NoExec]
   );
   MountDev(Root);
-  Root.Close;
 end;
 
 function RunInit(const Bundle: string): Integer;
@@ -161,33 +175,31 @@ const
   NotFound = 127;
 begin
   var Launch := TJson.Deserialize<TLaunch>(ReadText(LaunchFile(Bundle)));
-  if Launch.WaitForNetwork then
-  begin
-    var Go := '';
-    ReadLn(Go);
-    // The end of the input: puybox has failed
-    if Go = '' then
-      Exit(1);
-  end;
   TContainer.SetHostName(Launch.HostName);
-  var Merged := Bundle + '/merged';
-  MountAll(Launch, Merged);
-  TContainer.SwitchRoot(Merged);
+  // No link of the image can lead a mount or a file out of it
+  var Root := MountBundle(Launch.Bundle);
+  var User: TUser;
+  PrepareRoot(Launch, Root, User);
+  Root.Close;
+  // puybox kills this process when it fails
+  if Launch.WaitForNetwork then
+    while not TFile.Exists(GoFile(Bundle)) do
+      Sleep(5);
+  TContainer.SwitchRoot(Launch.Bundle.Merged);
 
   var Command := TCommand.Create(Launch.Command[0])
       .Args(Copy(Launch.Command, 1, Length(Launch.Command) - 1))
       .EnvClear
+      .Env('HOME', User.Home)
       .Dir(Launch.WorkingDir)
-      .UserId(Launch.UserId, Launch.GroupId)
-      .Groups(Launch.ExtraGroups);
+      .UserId(User.UserId, User.GroupId)
+      .Groups(User.ExtraGroups);
   for var Item in Launch.Environment do
   begin
     var Equals := Item.IndexOf('=');
     if Equals > 0 then
       Command.Env(Item.Substring(0, Equals), Item.Substring(Equals + 1));
   end;
-  if Launch.WaitForNetwork then
-    Command.Stdin(TStdio.Null);
   Result := CannotRun;
   try
     Command.Exec;

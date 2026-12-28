@@ -23,54 +23,6 @@ uses
   System.IOUtils,
   System.SysUtils;
 
-function Puybox(const Args: array of string; const Directory: string = '.'): TCommand;
-begin
-  var Folder := 'linux-x64';
-  if Architecture = 'arm64' then
-    Folder := 'linux-arm64';
-  Result := TCommand.Create(TPath.GetFullPath('dist/' + Folder + '/puybox'))
-      .Args(Args)
-      .Dir(
-        Directory
-      );
-end;
-
-// Everything puybox changes on the computer, as text
-function Snapshot: string;
-begin
-  Result := RunTool(
-    'mkdir -p /var/lib/puybox/blobs /var/lib/puybox/images /var/lib/puybox/refs /var/lib/puybox/locks; ' +
-        'findmnt --raw --noheadings; ip -o link | sed "s/ qdisc.*//"; ip route; nft --stateless list ruleset; ' +
-        'find /sys/fs/cgroup -type d -name "puybox*"; cat /proc/sys/net/ipv4/ip_forward; ' +
-        'ls -d /run/puybox* 2>&1 || true; ls /var/lib/puybox; ps -e -o args= | grep "/linux-[^ ]*/puybo[x] " || true',
-    []
-  );
-end;
-
-procedure CheckSame(const Before: string);
-begin
-  var After := Snapshot;
-  Assert(After = Before, 'before:'#10 + Before + 'after:'#10 + After);
-end;
-
-function MakeProject(const Text: string; const FileName: string = 'compose.json'): TWorkDir;
-begin
-  Result := TWorkDir.Create;
-  TFile.WriteAllText(Result.Path + '/' + FileName, Text);
-end;
-
-// Runs the check until it gives True, for 40 seconds
-procedure Eventually(const What: string; const Check: TFunc<Boolean>);
-begin
-  for var I := 1 to 200 do
-  begin
-    if Check() then
-      Exit;
-    Sleep(200);
-  end;
-  Assert(False, 'this did not happen: ' + What);
-end;
-
 function WebAnswers: Boolean;
 begin
   try
@@ -117,12 +69,6 @@ begin
       )
       .Output
       .StdoutText;
-end;
-
-procedure Down(const Work: TWorkDir);
-begin
-  var Done := Puybox(['down', '--volumes'], Work.Path).Output(False);
-  Assert(Done.Status.Success, Done.StderrText);
 end;
 
 [Test]

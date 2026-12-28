@@ -1,0 +1,7 @@
+services:
+  web:
+    build:
+      context: .
+      args:
+        GREETING: Hello from puybox build
+    ports: ["8080:80"]
