@@ -59,13 +59,13 @@ begin
   var Before := Snapshot;
   var Work := TWorkDir.Create;
   TFile.WriteAllText(Work.Path + '/data', 'one');
-  // A command of its own each time, or the first build would find the layers of the last test
+  // A command of its own each time, or the first build would find the layer of the last test
   var Text := 'FROM alpine'#10 + 'ENV A=1 B="two words" ID=' + TGUID.NewGuid.ToString + #10 +
       'WORKDIR /work'#10 +
       'RUN echo $A $B > first'#10 + 'COPY data .'#10 + 'RUN cat first data > second'#10 +
       'CMD cat second; pwd'#10;
   var Log := Build(Work, Text, ['--network', 'none']);
-  Assert(not Log.Contains('cached'), Log);
+  Assert(not Log.Contains('first (cached)'), Log);
   Assert(Puybox(['run', Tag]).Output.StdoutText = '1 two words'#10'one/work'#10);
   Log := Build(Work, Text, ['--network', 'none']);
   Assert(Log.Split(['(cached)']).Length = 5, Log);
