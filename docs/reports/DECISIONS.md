@@ -181,3 +181,20 @@ Docker Compose と違い、`build` のあるサービスは `--build` がなく�
 
 `status.json` は、ポートを文字列ではなく番号で持つように変えた。古い puybox で起動したプロジェクトを新しい puybox の `ps` で
 見ると、`up` し直すまでポートが空になる。
+
+## D-26 文書の言葉と置き場所
+
+[puyvisor](https://github.com/tokibito/puyvisor) と同じ形にする。README と CLAUDE.md は英語、ほかの文書は日本語のまま `docs/` に置く。
+記録(`REPORT.md`、`FRICTION.md`、`DECISIONS.md`、`PROGRESS.md`)は `docs/reports/`、見送った機能は `docs/LATER.md`。
+puyvisor の `docs/todo/`(1 項目 1 ファイル)にはそろえない。`LATER.md` は短い一覧で、優先度も決めていないため。
+
+## D-27 インストール用のスクリプト
+
+- `install.sh` は `sudo sh` で実行してもらい、`/usr/local/bin` に入れる。puybox は root で動かすもので、`~/.local/bin` に入れると
+  `sudo puybox` で見つからないため。`PATH` の設定は変えない。`ip` や `nft` がなければ、入れ方を表示するだけにする
+- puybox は Windows で動かないので、`install.ps1` は Linux 用の実行ファイルを今のフォルダに置く。puyvisor の VM などに送って使う。
+  macOS の `install.sh` も同じ。WSL のディストリビューションに入れる案は、利用者の環境を変えるうえ、その中で `install.sh` を
+  使えば足りるので見送った
+- リリースの配布物は、版を含まない名前の tar.gz と `SHA256SUMS` にする。`releases/latest/download/ファイル名` がいつも最新を指し、
+  unzip も要らない。0.2.0 までの zip には対応しない
+- main から配るので、main に入れた時点で利用者に届く。CI では、偽のリリースと、実際に作った配布物の両方で確かめる
