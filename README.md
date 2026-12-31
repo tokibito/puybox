@@ -22,7 +22,7 @@ puybox build [-t NAME] [OPTION...] DIRECTORY   # オプションは build --help
 ```
 puybox up                   # 起動する。Ctrl+C で全部止まる
 puybox up -d                # 起動したら戻る。プロジェクトは裏で動き続ける
-puybox ps                   # サービスの状態。ヘルスチェックの結果と再起動の回数も出る
+puybox ps [--json]          # サービスの状態。ヘルスチェックの結果と再起動の回数も出る。--json はプログラム向け
 puybox logs [-f] [--tail N] [SERVICE...]
 puybox exec SERVICE COMMAND [ARGUMENT...]
 puybox down [--volumes]     # 片付ける。--volumes で名前付きボリュームも消す
@@ -47,8 +47,32 @@ puybox down [--volumes]     # 片付ける。--volumes で名前付きボリュ�
 `<<` によるマージも使える。
 
 対応する項目は `image`、`build`(`context`、`dockerfile`、`target`、`args`、`network`)、`command`、`environment`、
-`volumes`(名前付きのみ)、`ports`、`depends_on`(`condition` も)、`healthcheck`、`restart`、`mem_limit`、`cap_add`、`cap_drop`、
+`volumes`(名前付きと、ホストのフォルダかファイル)、`ports`、`depends_on`(`condition` も)、`healthcheck`、`restart`、`mem_limit`、`cap_add`、`cap_drop`、
 `security_opt`(`no-new-privileges` だけ)。ほかの項目があると、項目名と行番号を示して止まる。
+
+`volumes` は `元:コンテナの絶対パス[:ro|:rw]` と書く。元が `.`、`/`、`~` で始まれば、ホストのフォルダかファイルになる。
+
+```yaml
+volumes:
+  - ./src:/app                                # compose.yaml のあるディレクトリから見た場所
+  - ./nginx.conf:/etc/nginx/nginx.conf:ro
+  - modules:/app/node_modules                 # 名前付き。フォルダの中にも重ねられる
+```
+
+- ホストにないものは、フォルダとして作って知らせる。ファイルの名前を間違えたときも、フォルダができる
+- 「ホスト」は puybox を動かすコンピューター。仮想マシンの中で動かすなら、その中のフォルダになる
+- `~` は `HOME`。`sudo puybox` では、多くの環境で `/root` を指す
+- コンテナの利用者がそのまま書き込むので、root で動くコンテナが作ったファイルは root のものになる
+- `down --volumes` は、ホストのフォルダを消さない
+
+`ps --json` は、サービスごとに同じ項目を出す。`state` は `waiting`、`running`、`restarting`、`ended`、`not started`、`dead`
+(puybox が強制終了された)のどれか。`health` は、ヘルスチェックのあるコンテナが動いている間だけ `starting`、`healthy`、
+`unhealthy` のどれかになり、ほかは `null`。`exitCode` は `ended` のときだけ入る。
+
+```json
+{ "services": [ { "name": "web", "image": "nginx:alpine", "state": "running", "health": null, "exitCode": null,
+                  "restarts": 0, "ports": [ { "address": "0.0.0.0", "hostPort": 8080, "containerPort": 80 } ] } ] }
+```
 
 `build` のあるサービスは、`up` のたびにビルドする。変わっていなければキャッシュを使うので、すぐに終わる。
 

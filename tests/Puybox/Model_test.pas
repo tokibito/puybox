@@ -84,6 +84,29 @@ begin
 end;
 
 [Test]
+procedure ReadsFoldersOfTheHost;
+begin
+  var Volumes := ReadProject(
+    ReadYaml(
+      'services:'#10'  a:'#10'    image: i'#10 +
+          '    volumes: [".:/app", "../x/y:/b:ro", "~/z:/c", "/etc/hosts:/d/e:rw", "v:/f"]'#10 +
+          'volumes: {v: }'
+    )
+  )
+      .Services[0]
+      .Volumes;
+  var Text := '';
+  for var Volume in Volumes do
+  begin
+    Text := Text + Format('%s|%s|%s', [Volume.Volume, Volume.HostPath, Volume.Target]);
+    if Volume.ReadOnly then
+      Text := Text + '|ro';
+    Text := Text + #10;
+  end;
+  Assert(Text = '|.|app'#10'|../x/y|b|ro'#10'|~/z|c'#10'|/etc/hosts|d/e'#10'v||f'#10, Text);
+end;
+
+[Test]
 procedure ReadsBuild;
 begin
   var Project := ReadProject(
@@ -199,7 +222,11 @@ begin
   RefuseItem('"depends_on": {"a": {"condition": "x"}}', 'unknown condition x');
   RefuseItem('"cap_add": ["SYS_NOTHING"]', 'unknown capability: SYS_NOTHING');
   RefuseItem('"security_opt": ["seccomp:x"]', 'seccomp:x is not supported');
-  RefuseItem('"volumes": ["./x:/y"]', 'only named volumes');
+  RefuseItem('"volumes": ["./x"]', 'a volume must be');
+  RefuseItem('"volumes": [":/y"]', 'the volume has no name');
+  RefuseItem('"volumes": ["~other/x:/y"]', 'only the own home');
+  RefuseItem('"volumes": ["./x:/"]', 'cannot replace the root');
+  RefuseItem('"volumes": ["./x:/y:cached"]', 'unsupported volume option: cached');
   RefuseItem('"volumes": ["w:/y"]', 'the volume w is not in');
   RefuseItem('"volumes": ["v:/a/../.."]', 'leaves the root');
   RefuseItem('"volumes": ["v:/"]', 'cannot replace the root');
@@ -280,7 +307,7 @@ begin
     ''';
   RefuseYaml(Format(Text, ['"tty": always']), 'line 7: services.s.tty is not supported');
   RefuseYaml(Format(Text, ['ports:'#10'    - 80:80'#10'    - 53:53/udp']), 'line 9: only TCP');
-  RefuseYaml(Format(Text, ['volumes: ["./x:/y"]']), 'line 7: services.s.volumes: only named');
+  RefuseYaml(Format(Text, ['volumes: ["./x:y"]']), 'line 7: services.s.volumes: the path in');
   RefuseYaml(Format(Text, ['mem_limit: 1.5']), 'line 7: invalid size: 1.5');
   RefuseYaml(
     'services:'#10'  s:'#10'    command: x',

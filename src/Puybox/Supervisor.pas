@@ -20,7 +20,7 @@ type
     Restarts: Integer;
     // Process 1 of the container, as the host sees it
     Pid: Int64;
-    Ports: string;
+    Published: TArray<TPort>;
   end;
 
   TProjectStatus = record
@@ -300,6 +300,20 @@ begin
   end;
 end;
 
+// Relative to the directory of the compose file, which is the current one
+function FullHostPath(const Path: string): string;
+begin
+  Result := Path;
+  if Path.StartsWith('~') then
+  begin
+    var Home := EnvVar('HOME');
+    if not Home.StartsWith('/') then
+      raise EPuybox.CreateFmt('%s: there is no HOME', [Path]);
+    Result := Home + Path.Substring(1);
+  end;
+  Result := TPath.GetFullPath(Result);
+end;
+
 function TProjectRun.MakeContainer(Index: Integer): TContainer;
 begin
   var Service := FProject.Services[Index];
@@ -319,10 +333,19 @@ begin
   for var Volume in Service.Volumes do
   begin
     var Mount := Default(TVolumeMount);
-    Mount.Source := VolumesDir(FKey) + '/' + Volume.Volume;
+    Mount.IsOfHost := Volume.HostPath <> '';
+    if Mount.IsOfHost then
+      Mount.Source := FullHostPath(Volume.HostPath)
+    else
+      Mount.Source := VolumesDir(FKey) + '/' + Volume.Volume;
     Mount.Target := Volume.Target;
     Mount.ReadOnly := Volume.ReadOnly;
-    TDirectory.CreateDirectory(Mount.Source);
+    // As Docker does. But a wrong path should not go unnoticed
+    if Mount.IsOfHost and not TFile.Exists(Mount.Source) and
+        not TDirectory.Exists(Mount.Source) then
+      Note(Format('%s: making the missing folder %s', [Service.Name, Mount.Source]));
+    if not TFile.Exists(Mount.Source) then
+      TDirectory.CreateDirectory(Mount.Source);
     Options.Volumes := Options.Volumes + [Mount];
   end;
   Result := TContainer.Create(FRuns[Index].Image, Options);
@@ -553,14 +576,7 @@ begin
     if Service.Image = '' then
       Run.Status.Image := '(built)';
     Run.Status.State := StateWaiting;
-    for var Port in Service.Ports do
-    begin
-      if Run.Status.Ports <> '' then
-        Run.Status.Ports := Run.Status.Ports + ', ';
-      if Port.HostAddress <> '' then
-        Run.Status.Ports := Run.Status.Ports + Port.HostAddress + ':';
-      Run.Status.Ports := Run.Status.Ports + Format('%d->%d', [Port.HostPort, Port.ContainerPort]);
-    end;
+    Run.Status.Published := Service.Ports;
     FRuns := FRuns + [Run];
   end;
   for var Run in FRuns do

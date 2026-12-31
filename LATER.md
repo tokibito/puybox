@@ -1,5 +1,6 @@
 # LATER
 
+- `volumes` の長い書き方(`type`、`source`、`target`)、名前のないボリューム(`/app/node_modules` だけの行)、`cached` や `z` などのオプション
 - 新しい名前付きボリュームへ、イメージ側のディレクトリの内容と所有者を写す(root で始まらないイメージに必要)
 - `run` の端末からの標準入力。`run` と `exec` の擬似端末(Puy に API がない。FRICTION.md F-21)
 - seccomp(Puy に API がない。FRICTION.md F-20)、ユーザー名前空間(`TCommand.UserMap` で書けそうだが、レイヤーの所有者の変換が要る)

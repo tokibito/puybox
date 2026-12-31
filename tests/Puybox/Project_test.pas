@@ -18,6 +18,7 @@ uses
   Puybox.Supervisor,
   Puybox.Support,
   System.IOUtils,
+  System.JSON,
   System.SysUtils;
 
 const
@@ -252,6 +253,108 @@ begin
   );
   Assert(Puybox(['logs', 'a'], Work.Path).Output.StdoutText = 'a | got quit'#10);
   Down(Work);
+  CheckSame(Before);
+end;
+
+[Test]
+procedure MountsFoldersOfTheHost;
+begin
+  var Before := Snapshot;
+  // The volume is written first, but lies in a folder
+  var Work := Yaml(
+    '  a:'#10'    image: alpine'#10 +
+        '    volumes: ["v:/app/cache", "./src:/app", "./one.conf:/etc/one/one.conf:ro", ' +
+        '"./src:/locked:ro", "./new/deep:/new", "~/x:/home"]'#10 +
+        '    command: ["sh", "-c", "cat /app/in /etc/one/one.conf /home/h; echo out > /app/out; ' +
+        'echo v > /app/cache/v; echo n > /new/n; echo x > /locked/x || echo x > /etc/one/one.conf || echo refused"]'#10 +
+        'volumes: {v: }'#10
+  );
+  var Path := Work.Path;
+  TDirectory.CreateDirectory(Path + '/src');
+  TDirectory.CreateDirectory(Path + '/home/x');
+  TFile.WriteAllText(Path + '/src/in', 'in'#10);
+  TFile.WriteAllText(Path + '/one.conf', 'one'#10);
+  TFile.WriteAllText(Path + '/home/x/h', 'home'#10);
+  var Done := Puybox(['up'], Path).Env('HOME', Path + '/home').Output(False);
+  Assert(Done.Status.Success, Done.StderrText);
+  Assert(
+    Done.StdoutText.Contains('a | in'#10'a | one'#10'a | home'#10) and
+        Done.StdoutText.Contains('a | refused'#10),
+    Done.StdoutText + Done.StderrText
+  );
+  Assert(Done.StderrText.Contains('making the missing folder ' + Path + '/new/deep'));
+  Assert(TFile.ReadAllText(Path + '/src/out') = 'out'#10);
+  Assert(TFile.ReadAllText(Path + '/new/deep/n') = 'n'#10);
+  Assert(TFile.ReadAllText(Path + '/one.conf') = 'one'#10);
+  // Only the place of the volume
+  Assert(TDirectory.Exists(Path + '/src/cache') and not TFile.Exists(Path + '/src/cache/v'));
+  Down(Work);
+  // Not one of the volumes that go
+  Assert(TFile.Exists(Path + '/src/in') and TFile.Exists(Path + '/new/deep/n'));
+  CheckSame(Before);
+end;
+
+[Test]
+procedure TakesNothingAwayInAFolderOfTheHost;
+begin
+  var Before := Snapshot;
+  var Work := Yaml(
+    '  a: {image: alpine, command: "true", volumes: ["./src:/app", "v:/app/link"]}'#10 +
+        'volumes: {v: }'#10
+  );
+  TDirectory.CreateDirectory(Work.Path + '/src');
+  TFile.CreateSymLink(Work.Path + '/src/link', '/etc');
+  var Done := Puybox(['up'], Work.Path).Output(False);
+  Assert(not Done.Status.Success and Done.StdoutText.Contains('no directory'), Done.StdoutText);
+  Assert(TFile.GetSymLinkTarget(Work.Path + '/src/link') = '/etc');
+  // A file cannot take the place of a directory either
+  TFile.WriteAllText(
+    Work.Path + '/compose.yaml',
+    'services: {a: {image: alpine, command: "true", volumes: ["./compose.yaml:/etc"]}}'
+  );
+  Done := Puybox(['up'], Work.Path).Output(False);
+  Assert(Done.StdoutText.Contains('/etc, which is a directory'), Done.StdoutText);
+  Down(Work);
+  CheckSame(Before);
+end;
+
+[Test]
+procedure TellsProgramsWhatRuns;
+begin
+  var Before := Snapshot;
+  var Work := Yaml(
+    '  a: {image: alpine, ports: ["127.0.0.1:18080:80", "18081:81"], command: ' + Endless +
+        ', healthcheck: {test: "true", interval: 100ms}}'#10 +
+        '  b: {image: alpine, command: "sh -c ''exit 3''"}'#10
+  );
+  Puybox(['up', '-d'], Work.Path).Output;
+  var Read: TFunc<string> := function: string
+  begin
+    Result := TJSONObject.ParseJSONValue(
+      Puybox(['ps', '--json'], Work.Path).Output.StdoutText
+    )
+        .ToJSON;
+  end;
+  Eventually(
+    'the check',
+    function: Boolean
+    begin
+      Result := Read().Contains('"healthy"') and Read().Contains('"ended"');
+    end
+  );
+  Assert(
+    Read() =
+        '{"services":[{"name":"a","image":"alpine","state":"running","health":"healthy",' +
+        '"exitCode":null,"restarts":0,"ports":[' +
+        '{"address":"127.0.0.1","hostPort":18080,"containerPort":80},' +
+        '{"address":"0.0.0.0","hostPort":18081,"containerPort":81}]},' +
+        '{"name":"b","image":"alpine","state":"ended","health":null,"exitCode":3,"restarts":0,' +
+        '"ports":[]}]}',
+    Read()
+  );
+  Assert(StatusOf(Work, 'a').EndsWith(' 0 127.0.0.1:18080->80, 18081->81'), StatusOf(Work, 'a'));
+  Down(Work);
+  Assert(Read() = '{"services":[]}', Read());
   CheckSame(Before);
 end;
 

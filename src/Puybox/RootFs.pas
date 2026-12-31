@@ -64,6 +64,14 @@ function MakeDirectories(
 ): string;
 // The same, but takes away what is in the way, be it a link: for the place of a mount
 procedure MakeRealDirectories(const Root: TDirectoryScope; const Path: string);
+// The place for the mount of a directory or a file. Kept are the places where folders of the host are
+// mounted already: nothing is taken away in them, but it raises
+procedure MakeMountPoint(
+  const Root: TDirectoryScope;
+  const Path: string;
+  IsFile: Boolean;
+  const Kept: TArray<string>
+);
 procedure ReplaceText(const Root: TDirectoryScope; const Name, Text: string);
 
 // User is NAME, UID, NAME:GROUP and so on
@@ -276,6 +284,50 @@ begin
     if not Exists or (Kind <> TFileKind.fkDirectory) then
       Root.CreateNewDirectory(Done, PlainMode);
   end;
+end;
+
+procedure MakeMountPoint(
+  const Root: TDirectoryScope;
+  const Path: string;
+  IsFile: Boolean;
+  const Kept: TArray<string>
+);
+begin
+  var Directories := Path;
+  if IsFile then
+    Directories := ParentOf(Path);
+  for var Place in Kept do
+    if Path.StartsWith(Place + '/') then
+    begin
+      var Done := Place;
+      for var Part in NonEmptyParts(Path.Substring(Length(Place))) do
+      begin
+        Done := Done + '/' + Part;
+        var Kind: TFileKind;
+        if not KindIn(Root, Done, Kind) then
+          Break;
+        if (Kind <> TFileKind.fkDirectory) and
+            (not IsFile or (Done <> Path) or
+            (Kind = TFileKind.fkSymLink)) then
+          raise EPuybox.CreateFmt(
+            'cannot mount at /%s: /%s is in a folder of the host and no directory',
+            [Path, Done]
+          );
+      end;
+    end;
+  MakeRealDirectories(Root, Directories);
+  if not IsFile then
+    Exit;
+  var Kind: TFileKind;
+  if KindIn(Root, Path, Kind) then
+  begin
+    if Kind = TFileKind.fkDirectory then
+      raise EPuybox.CreateFmt('cannot mount a file at /%s, which is a directory', [Path]);
+    if Kind <> TFileKind.fkSymLink then
+      Exit;
+    Root.DeleteFile(Path);
+  end;
+  Root.WriteAllText(Path, '');
 end;
 
 procedure ReplaceText(const Root: TDirectoryScope; const Name, Text: string);

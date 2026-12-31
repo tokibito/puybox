@@ -14,7 +14,7 @@ Puy の側から見ると、**制御の部分**(設定の解釈、ビルド、�
 | 必要な外部コマンド | 17 個 | `ip` と `nft` | `ip` と `nft` |
 | 埋め込んだ sh のスクリプト | 4 本 | 0 本 | 0 本 |
 | 本体の行数 | | 約 2,800 | 約 6,800 |
-| テスト | 27 件 | 35 件 | 63 件 |
+| テスト | 27 件 | 35 件 | 67 件 |
 
 ## Puy の次の機能の候補
 
@@ -48,8 +48,8 @@ F-23(ファイルの操作でもタスクが切り替わる)は、`TFile` の説
 | 展開 | gzip、zstd、無圧縮のレイヤー。whiteout。rootfs の外に出る名前の検査 |
 | `run` | 名前空間、pivot_root、Entrypoint、Cmd、Env、User、WorkingDir、終了コード、SIGTERM、ネットワークの 3 つのモード |
 | `build` | マルチステージ、`ARG`、`COPY`(`--from`、`--chown`、`--chmod`)、`.dockerignore`、ステップごとのキャッシュ |
-| `up`、`up -d` | image、build、command、environment、volumes(名前付き)、ports(TCP)、depends_on(条件も)、healthcheck、restart、mem_limit、cap_add、cap_drop |
-| `ps`、`logs`、`exec` | 状態とヘルスチェック、`-f` と `--tail`、コンテナと同じ利用者と権限でのコマンド |
+| `up`、`up -d` | image、build、command、environment、volumes(名前付きとホストのフォルダ)、ports(TCP)、depends_on(条件も)、healthcheck、restart、mem_limit、cap_add、cap_drop |
+| `ps`、`logs`、`exec` | 状態とヘルスチェック(`--json` も)、`-f` と `--tail`、コンテナと同じ利用者と権限でのコマンド |
 | 権限 | Docker の既定から `MKNOD` を除いたケーパビリティ。`/proc` の一部を読み取り専用にするか隠す |
 | `down` | 強制終了された `up` の後片付けも行う。`--volumes` |
 
@@ -57,8 +57,8 @@ F-23(ファイルの操作でもタスクが切り替わる)は、`TFile` の説
 
 ## 確かめ方
 
-テストは 63 件。GitHub Actions の Ubuntu 24.04(cgroup v2、Docker が同居)で、プルリクエストごとに全件を動かす。
-32 件は本物のイメージを使い、多くは mount、リンク、経路、nft、cgroup、`ip_forward`、`/run/puybox`、
+テストは 67 件。GitHub Actions の Ubuntu 24.04(cgroup v2、Docker が同居)で、プルリクエストごとに全件を動かす。
+35 件は本物のイメージを使い、多くは mount、リンク、経路、nft、cgroup、`ip_forward`、`/run/puybox`、
 `/var/lib/puybox`、プロセスを前後で比べて、残骸がないことを確かめる。
 
 | 検証項目 | 結果 | テスト |
@@ -70,6 +70,7 @@ F-23(ファイルの操作でもタスクが切り替わる)は、`TFile` の説
 | 強制終了された `up`、`build`、`run` の後片付け | 成功 | `DownAfterAKilledUp`、`StopsAndCleansUp` など |
 | 条件付きの `depends_on`、unhealthy での停止、再起動 | 成功 | `WaitsForConditions`、`StopsWhenAConditionFails`、`StartsAgain` |
 | `/proc/sys` への書き込み、`mount`、`mknod` ができない | 成功 | `LimitsWhatAContainerMayDo` |
+| ホストのフォルダとファイルのマウント。中身を消さず、読み取り専用も効く | 成功 | `MountsFoldersOfTheHost`、`TakesNothingAwayInAFolderOfTheHost` |
 | `mem_limit` を超えたプロセスが止まる | 成功(終了コード 137) | `MemoryLimitStopsTheProcess` |
 | 展開と削除が rootfs の外に触れない | 成功 | `Layers_test`(11 件) |
 
