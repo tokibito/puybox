@@ -155,3 +155,7 @@ The other documents are in Japanese:
 | [DECISIONS.md](docs/reports/DECISIONS.md) | Decisions and their reasons |
 | [PROGRESS.md](docs/reports/PROGRESS.md) | How long the work took |
 | [LATER.md](docs/LATER.md) | What has been put off |
+
+## License
+
+[MIT](LICENSE)
