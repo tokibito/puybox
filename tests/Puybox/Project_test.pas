@@ -277,11 +277,9 @@ begin
   TFile.WriteAllText(Path + '/home/x/h', 'home'#10);
   var Done := Puybox(['up'], Path).Env('HOME', Path + '/home').Output(False);
   Assert(Done.Status.Success, Done.StderrText);
-  Assert(
-    Done.StdoutText.Contains('a | in'#10'a | one'#10'a | home'#10) and
-        Done.StdoutText.Contains('a | refused'#10),
-    Done.StdoutText + Done.StderrText
-  );
+  // The errors of the shell can come between them
+  for var Line in ['in', 'one', 'home', 'refused'] do
+    Assert(Done.StdoutText.Contains('a | ' + Line + #10), Done.StdoutText + Done.StderrText);
   Assert(Done.StderrText.Contains('making the missing folder ' + Path + '/new/deep'));
   Assert(TFile.ReadAllText(Path + '/src/out') = 'out'#10);
   Assert(TFile.ReadAllText(Path + '/new/deep/n') = 'n'#10);
