@@ -140,7 +140,8 @@ powershell -File tests/install.ps1   # the same for install.ps1, on Windows
 - `puy test` runs real images and looks for mounts, links and the like that are left. Run it as root in a disposable virtual
   machine. It needs `-j 1`, because it uses port 8080 and compares the state before and after. It also uses findmnt, ip, nft, ps and
   others.
-- Each pull request is tested by `.github/workflows/test.yml`.
+- Each pull request is tested by `.github/workflows/test.yml`, unless it changes only documents. To test a branch without one, start
+  "Test" by hand on GitHub Actions.
 - When a release is published on GitHub, `.github/workflows/release.yml` runs the tests and attaches the archives for linux-x64 and
   linux-arm64, and `SHA256SUMS`. The installers fail until that is done.
 - The programs of a release are compressed with `--compress`, and unpack themselves into memory (memfd) at each start. On a host that
