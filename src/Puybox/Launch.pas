@@ -25,6 +25,8 @@ type
     // Relative to the root of the container
     Target: string;
     ReadOnly: Boolean;
+    // Source belongs to the user, and can be a file
+    IsOfHost: Boolean;
   end;
 
   TLaunch = record
@@ -66,6 +68,8 @@ uses
   Puy.Containers,
   Puy.Json,
   Puy.Paths,
+  System.Generics.Collections,
+  System.Generics.Defaults,
   System.IOUtils,
   System.SysUtils;
 
@@ -278,6 +282,33 @@ begin
   );
 end;
 
+procedure MountVolumes(const Root: TDirectoryScope; const Volumes: TArray<TVolumeMount>);
+begin
+  // One that lies in another comes after it
+  var Sorted := Copy(Volumes);
+  TArray.Sort<TVolumeMount>(
+    Sorted,
+    TComparer<TVolumeMount>.Construct(
+      function(const Left, Right: TVolumeMount): Integer
+      begin
+        Result := Length(Left.Target) - Length(Right.Target);
+      end
+    )
+  );
+  var OfHost: TArray<string> := nil;
+  for var Volume in Sorted do
+  begin
+    MakeMountPoint(Root, Volume.Target, not TDirectory.Exists(Volume.Source), OfHost);
+    var Flags: TMountFlags := [];
+    if Volume.ReadOnly then
+      Flags := [TMountFlag.ReadOnly];
+    // A folder of the host can have other mounts in it
+    TMounts.Bind(Volume.Source, Root, Volume.Target, Flags, Volume.IsOfHost);
+    if Volume.IsOfHost then
+      OfHost := OfHost + [Volume.Target];
+  end;
+end;
+
 // Everything that needs to see the files of the image
 procedure PrepareRoot(const Launch: TLaunch; const Root: TDirectoryScope; out User: TUser);
 begin
@@ -289,14 +320,7 @@ begin
   ReplaceText(Root, 'etc/hostname', Launch.HostName + #10);
   if Launch.Resolv <> '' then
     ReplaceText(Root, 'etc/resolv.conf', Launch.Resolv);
-  for var Volume in Launch.Volumes do
-  begin
-    MakeRealDirectories(Root, Volume.Target);
-    var Flags: TMountFlags := [];
-    if Volume.ReadOnly then
-      Flags := [TMountFlag.ReadOnly];
-    TMounts.Bind(Volume.Source, Root, Volume.Target, Flags, False);
-  end;
+  MountVolumes(Root, Launch.Volumes);
   MakeDirectories(Root, Launch.WorkingDir, TNewDirectory.Plain);
   TMounts.Mount(
     'proc',

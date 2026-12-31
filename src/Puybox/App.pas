@@ -51,7 +51,7 @@ const
 
     for the compose file of this directory:
            puybox up [-d]
-           puybox ps
+           puybox ps [--json]
            puybox logs [-f] [--tail N] [SERVICE...]
            puybox exec SERVICE COMMAND [ARGUMENT...]
            puybox down [--volumes]
@@ -175,6 +175,8 @@ begin
     Result := UpDetached
   else if (Name = 'ps') and (Length(Args) = 1) then
     ShowServices
+  else if (Name = 'ps') and (Length(Args) = 2) and (Args[1] = '--json') then
+    ShowServicesAsJson
   else if Name = 'logs' then
     Logs(Copy(Args, 1, Length(Args) - 1))
   else if (Name = 'exec') and (Length(Args) >= 3) and not Args[1].StartsWith('-') then

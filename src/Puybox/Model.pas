@@ -20,7 +20,10 @@ type
   end;
 
   TVolumeUse = record
+    // The name of a volume, or empty with a path of the host
     Volume: string;
+    // As it is written: absolute, or starting with `.` or `~`
+    HostPath: string;
     Target: string;
     ReadOnly: Boolean;
   end;
@@ -413,15 +416,29 @@ begin
   var Text := TextOf(Node, Path);
   var Parts := Text.Split([':']);
   if (Length(Parts) < 2) or (Length(Parts) > 3) then
-    Fail(Node, '%s: a volume must be NAME:PATH[:ro|:rw]: %s', [Path, Text]);
-  Result.Volume := Parts[0];
-  if (Result.Volume = '') or ('./~'.IndexOf(Result.Volume.Chars[0]) >= 0) then
-    Fail(Node, '%s: only named volumes are supported: %s', [Path, Text]);
-  var Found := False;
-  for var Name in Known do
-    Found := Found or (Name = Result.Volume);
-  if not Found then
-    Fail(Node, '%s: the volume %s is not in `volumes`', [Path, Result.Volume]);
+    Fail(Node, '%s: a volume must be NAME:PATH[:ro|:rw] or ./HOST:PATH[:ro|:rw]: %s', [Path, Text]);
+  var Source := Parts[0];
+  if Source = '' then
+    Fail(Node, '%s: the volume has no name: %s', [Path, Text]);
+  if './~'.IndexOf(Source.Chars[0]) >= 0 then
+  begin
+    if Source.StartsWith('~') and (Source <> '~') and not Source.StartsWith('~/') then
+      Fail(Node, '%s: only the own home directory can be written as ~: %s', [Path, Text]);
+    Result.HostPath := Source;
+  end
+  else
+  begin
+    Result.Volume := Source;
+    var Found := False;
+    for var Name in Known do
+      Found := Found or (Name = Source);
+    if not Found then
+      Fail(
+        Node,
+        '%s: the volume %s is not in `volumes` (a folder of the host is written ./%s)',
+        [Path, Source, Source]
+      );
+  end;
   if not Parts[1].StartsWith('/') then
     Fail(Node, '%s: the path in the container must be absolute: %s', [Path, Text]);
   Result.Target := SafeRelative(Parts[1].Substring(1));

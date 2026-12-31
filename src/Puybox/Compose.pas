@@ -30,6 +30,8 @@ function UpDetached: Integer;
 function SupervisorMain: Integer;
 procedure Down(WithVolumes: Boolean);
 procedure ShowServices;
+// The same for programs
+procedure ShowServicesAsJson;
 procedure ShowLogs(const Services: TArray<string>; Tail: Integer; Follow: Boolean);
 function ExecIn(const Service: string; const Command: TArray<string>): Integer;
 // Not only those of a project
@@ -57,6 +59,7 @@ uses
   Puybox.YamlTree,
   System.Generics.Collections,
   System.IOUtils,
+  System.JSON,
   System.Math,
   System.SysUtils;
 
@@ -254,6 +257,19 @@ begin
   end;
 end;
 
+function PortsText(const Ports: TArray<TPort>): string;
+begin
+  Result := '';
+  for var Port in Ports do
+  begin
+    if Result <> '' then
+      Result := Result + ', ';
+    if Port.HostAddress <> '' then
+      Result := Result + Port.HostAddress + ':';
+    Result := Result + Format('%d->%d', [Port.HostPort, Port.ContainerPort]);
+  end;
+end;
+
 procedure ShowServices;
 begin
   var Rows: TArray<TArray<string>> := [['SERVICE', 'IMAGE', 'STATUS', 'RESTARTS', 'PORTS']];
@@ -265,9 +281,53 @@ begin
     else if (Service.State = StateRunning) and (Service.Health <> '') then
       Text := Format('%s (%s)', [Text, Service.Health]);
     Rows := Rows +
-        [[Service.Name, Service.Image, Text, IntToStr(Service.Restarts), Service.Ports]];
+        [
+          [
+            Service.Name,
+            Service.Image,
+            Text,
+            IntToStr(Service.Restarts),
+            PortsText(Service.Published)
+          ]
+        ];
   end;
   WriteTable(Rows);
+end;
+
+procedure ShowServicesAsJson;
+begin
+  var Services := TJSONArray.Create;
+  for var Service in CurrentStatus.Services do
+  begin
+    var Item := TJSONObject.Create
+        .AddPair('name', Service.Name)
+        .AddPair('image', Service.Image)
+        .AddPair('state', Service.State);
+    // Null where there is nothing to tell, so that every service has the same keys
+    if (Service.State = StateRunning) and (Service.Health <> '') then
+      Item.AddPair('health', Service.Health)
+    else
+      Item.AddPair('health', TJSONNull.Create);
+    if Service.State = StateEnded then
+      Item.AddPair('exitCode', Int64(Service.ExitCode))
+    else
+      Item.AddPair('exitCode', TJSONNull.Create);
+    var Ports := TJSONArray.Create;
+    for var Port in Service.Published do
+    begin
+      var Address := Port.HostAddress;
+      if Address = '' then
+        Address := '0.0.0.0';
+      Ports.Add(
+        TJSONObject.Create
+            .AddPair('address', Address)
+            .AddPair('hostPort', Int64(Port.HostPort))
+            .AddPair('containerPort', Int64(Port.ContainerPort))
+      );
+    end;
+    Services.Add(Item.AddPair('restarts', Int64(Service.Restarts)).AddPair('ports', Ports));
+  end;
+  WriteLn(TJSONObject.Create.AddPair('services', Services).Format(2));
 end;
 
 procedure CheckServices(const Names: TArray<string>; const Status: TProjectStatus);
