@@ -24,9 +24,32 @@ jobs:
         run: |
           curl -fsSL "https://github.com/puy-lang/puy/releases/download/v${PUY_VERSION}/install.sh" | sh
           echo "$HOME/.puy/bin" >> "$GITHUB_PATH"
+      - name: Test the installer
+        run: |
+          shellcheck install.sh tests/install.sh .github/pack.sh
+          tests/install.sh
+      - name: Pack a release and install it
+        run: |
+          .github/pack.sh
+          mkdir -p made-up/latest
+          ln -s "$PWD/dist/release" made-up/latest/download
+          sudo PUYBOX_RELEASES_URL="file://$PWD/made-up" sh < install.sh
+          sudo puybox images
+          rm -r made-up
+          sudo rm /usr/local/bin/puybox
       - name: run tests
         # The tests run dist/linux-x64/puybox as root with images of Docker Hub
         run: |
           puy fmt --check
           puy build --target linux-x64 --compress
           sudo env "PATH=$PATH" puy test -j 1
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test the installer
+        # Windows PowerShell 5.1, which comes with Windows
+        shell: powershell
+        run: tests/install.ps1
