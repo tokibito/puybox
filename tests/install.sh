@@ -30,6 +30,7 @@ release() {
 
 # A uname for other computers
 mkdir "$work/fake"
+# shellcheck disable=SC2016  # the variables are for the made-up program
 printf '#!/bin/sh\nif [ "$1" = -s ]; then echo "$FAKE_OS"; else echo "$FAKE_ARCH"; fi\n' > "$work/fake/uname"
 chmod +x "$work/fake/uname"
 computer() { FAKE_OS=$1 FAKE_ARCH=$2 PATH="$work/fake:$PATH" install; }

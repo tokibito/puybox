@@ -90,3 +90,5 @@ try {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
 Write-Host 'install.ps1: all passed'
+# Not the exit code of the last try, which had to fail
+exit 0
