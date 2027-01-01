@@ -198,3 +198,14 @@ puyvisor の `docs/todo/`(1 項目 1 ファイル)にはそろえない。`LATER
 - リリースの配布物は、版を含まない名前の tar.gz と `SHA256SUMS` にする。`releases/latest/download/ファイル名` がいつも最新を指し、
   unzip も要らない。0.2.0 までの zip には対応しない
 - main から配るので、main に入れた時点で利用者に届く。CI では、偽のリリースと、実際に作った配布物の両方で確かめる
+
+## D-28 インストールの仕組みを puyvisor などとそろえる
+
+D-27 のうち、Linux の `install.sh` を変える。puyvisor、puyrig、puyvim と同じ使い方にするため。
+
+- root でなければ `~/.local/bin` に入れる。root なら今までどおり `/usr/local/bin`(puyrig と同じ)。puybox は root で動かすもので、
+  `sudo` は `~/.local/bin` を探さないので、README では `| sudo sh` を勧め、root でないときは `sudo` での使い方を表示する
+- `PATH` になければ、足すかを尋ねる。`PUYBOX_SILENT=1` は何も尋ねず、エラーだけを出し、`PATH` に足す。`PUYBOX_ADD_TO_PATH` は、
+  尋ねる代わりに `1` か `0` で答える。どちらもなく、尋ねられない場所(CI など)では `PATH` を変えない
+- Windows と macOS は、今のフォルダに置くまま変えない。そこでは動かない Linux 用の実行ファイルなので、`PATH` に入れると
+  動かないコマンドが増えるだけになる
