@@ -25,10 +25,15 @@ puybox has to run as root and needs the following (tried on Ubuntu 24.04):
 
 About the script:
 
-- [install.sh](install.sh) checks the hash of the download and puts the program in `/usr/local/bin`, where `sudo` finds it. It
-  changes no settings. Run it again to update.
-- `PUYBOX_VERSION` (such as `0.3.0`) and `PUYBOX_INSTALL_DIR` choose another version or folder, and `PUYBOX_SILENT=1` shows only
-  errors. Set them after `sudo`: `curl ... | sudo PUYBOX_VERSION=0.3.0 sh`.
+- [install.sh](install.sh) checks the hash of the download and puts the program in `/usr/local/bin`, where `sudo` finds it. Run it
+  again to update.
+- Without `sudo`, the program goes to `~/.local/bin`. `sudo` usually does not look there, so name the whole path:
+  `sudo ~/.local/bin/puybox`.
+- If the folder is not in `PATH`, the script asks whether to add it to the profile of your shell, such as `~/.bashrc`.
+- `PUYBOX_VERSION` (such as `0.3.0`) and `PUYBOX_INSTALL_DIR` choose another version or folder. Set them after `sudo`:
+  `curl ... | sudo PUYBOX_VERSION=0.3.0 sh`.
+- For scripts and CI, `PUYBOX_SILENT=1` asks nothing, shows only errors, and adds the folder to `PATH`. With `PUYBOX_ADD_TO_PATH=0` it
+  leaves `PATH` alone.
 - It works for version 0.3.0 and later. For an older one, take the zip file from the
   [releases](https://github.com/tokibito/puybox/releases).
 
